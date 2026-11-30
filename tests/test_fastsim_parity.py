@@ -426,20 +426,26 @@ def test_eights_versus_ace_surrender_chain():
     assert rec[0].players[0].actions[0][0] == "split"
 
 
-def test_split_aces_stand_automatically_even_when_resplitting_allowed():
-    """Split aces draw one card each and stand; the state machine's
-    stand-only branch makes resplit_aces unreachable (quirk preserved)."""
-    rules = make_rules(allow_resplitting=True, resplit_aces=True)
+@pytest.mark.parametrize("resplit_aces,expected_hands", [(False, 2), (True, 3)])
+def test_split_aces_can_resplit_only_when_allowed(resplit_aces, expected_hands):
+    rules = make_rules(allow_resplitting=True, resplit_aces=resplit_aces)
     strategy = BasicStrategy()
     # P A,A vs dealer 9; the split hands draw an ace and a ten.
-    codes = [1, 9, 1, 8, 1, 10, 10]
-    assert_streams_match(rules, strategy, codes, context="split-aces")
+    codes = [1, 9, 1, 8, 1, 10, 10, 10]
+    assert assert_streams_match(rules, strategy, codes, context="split-aces") == 1
     rec = cardsharp_core.play_card_stream(
         make_core_rules(rules), encode_strategy_table(strategy, rules), bytes(codes)
     )
     player = rec[0].players[0]
-    assert len(player.hands) == 2
+    assert len(player.hands) == expected_hands
     assert all(len(h) == 2 for h in player.hands)
+
+
+def test_five_card_charlie_wins_against_dealer_twenty():
+    rules = make_rules(five_card_charlie=True)
+    codes = [2, 10, 2, 10, 2, 2, 2, 9]
+    assert assert_streams_match(rules, BasicStrategy(), codes, context="charlie") == 1
+    assert rust_stream(rules, BasicStrategy(), codes)[0]["net"] == 10.0
 
 
 def test_dealer_soft_17_draw_chain_differs_by_rule():

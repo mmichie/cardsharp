@@ -104,6 +104,25 @@ def _assert_reports_identical(cpu, gpu, label):
             dict(n_players=3),
         ),
         (
+            "split-aces-and-charlie",
+            dict(
+                min_bet=10,
+                max_bet=1000,
+                allow_resplitting=True,
+                resplit_aces=True,
+                hit_split_aces=True,
+                five_card_charlie=True,
+            ),
+            BasicStrategy,
+            {},
+        ),
+        (
+            "unaffordable-insurance",
+            dict(min_bet=10, max_bet=1000, allow_insurance=True),
+            BasicStrategy,
+            dict(initial_bankroll=10, always_insure=True),
+        ),
+        (
             "counting-6d",
             dict(min_bet=10, max_bet=1000),
             lambda: CountingStrategy(num_decks=6),

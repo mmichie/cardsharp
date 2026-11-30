@@ -269,13 +269,72 @@ async def test_execute_action_outside_turn_raises():
 
 @pytest.mark.asyncio
 async def test_bet_validation():
-    engine = make_engine()
+    engine = make_engine(cards=[10, 9, 6, 8])
     await engine.start_game()
     player_id = await engine.add_player("Poor", 20.0)
-    with pytest.raises(ValueError):
-        await engine.place_bet(player_id, 50.0)  # exceeds balance
+    for amount in [1.0, 50.0, float("nan"), float("inf")]:
+        with pytest.raises(ValueError):
+            await engine.place_bet(player_id, amount)
+        assert engine.state.stage == GameStage.PLACING_BETS
+        assert engine.state.players[0].balance == 20.0
     with pytest.raises(ValueError):
         await engine.place_bet("nobody", 10.0)
+    await engine.place_bet(player_id, 10.0)
+    assert engine.state.players[0].balance == 10.0
+    assert engine.state.round_number == 1
+    await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_pending_bet_is_rejected_without_another_debit():
+    engine = make_engine(cards=[10, 10, 9, 9, 8, 8])
+    await engine.start_game()
+    first = await engine.add_player("First", 100.0)
+    second = await engine.add_player("Second", 200.0)
+    await engine.place_bet(first, 10.0)
+    with pytest.raises(ValueError, match="already has a bet"):
+        await engine.place_bet(first, 20.0)
+    assert engine.state.players[0].balance == 90.0
+    await engine.place_bet(second, 20.0)
+    assert [player.balance for player in engine.state.players] == [110.0, 220.0]
+    await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_all_in_seat_is_not_offered_additional_wagers():
+    offered_actions = {}
+
+    def stand(player_id, valid_actions):
+        offered_actions.setdefault(player_id, []).append(valid_actions)
+        return Action.STAND
+
+    adapter = DummyAdapter(strategy_function=stand)
+    engine = make_engine(adapter, cards=[8, 8, 1, 8, 8, 8])
+    await engine.start_game()
+    first = await engine.add_player("All in", 10.0)
+    second = await engine.add_player("Funded", 50.0)
+    await engine.place_bet(first, 10.0)
+    await engine.place_bet(second, 10.0)
+    assert all(
+        {Action.INSURANCE, Action.DOUBLE, Action.SPLIT}.isdisjoint(actions)
+        for actions in offered_actions[first]
+    )
+    assert Action.INSURANCE in offered_actions[second][0]
+    assert {Action.DOUBLE, Action.SPLIT} <= set(offered_actions[second][1])
+    assert [player.balance for player in engine.state.players] == [0.0, 40.0]
+    await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_failed_deal_refunds_bets_and_reopens_betting():
+    engine = make_engine(cards=[10, 9, 6])
+    await engine.start_game()
+    player_id = await engine.add_player("Player", 20.0)
+    with pytest.raises(RuntimeError, match="card stream exhausted"):
+        await engine.place_bet(player_id, 10.0)
+    assert engine.state.stage == GameStage.PLACING_BETS
+    assert engine.state.players[0].balance == 20.0
+    assert engine.state.players[0].hands == []
     await engine.shutdown()
 
 

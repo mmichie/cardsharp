@@ -212,9 +212,12 @@ class DragonTigerGame:
         Returns:
             Tuple of (DragonTigerResult, payout)
         """
-        # Deal cards
-        dragon_card = self.shoe.deal()
-        tiger_card = self.shoe.deal()
+        self.shoe.begin_round()
+        try:
+            dragon_card = self.shoe.deal()
+            tiger_card = self.shoe.deal()
+        finally:
+            self.shoe.end_round()
 
         # Determine outcome
         outcome = self.determine_outcome(dragon_card, tiger_card)

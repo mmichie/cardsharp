@@ -43,6 +43,8 @@ fn step_error(error: &StepError) -> PyErr {
         | StepError::CardsExhausted => PyRuntimeError::new_err(error.to_string()),
         StepError::IllegalAction(_)
         | StepError::BetCount { .. }
+        | StepError::BankrollCount { .. }
+        | StepError::InvalidBankroll { .. }
         | StepError::BetOutsideLimits { .. }
         | StepError::BetExceedsBankroll { .. } => PyValueError::new_err(error.to_string()),
     }
@@ -190,9 +192,23 @@ impl Session {
 
     /// Start a round with one bet per seat; runs the engine to its first
     /// question (or straight to round_over, e.g. on dealt blackjacks).
-    fn begin_round(&mut self, bets: Vec<f64>) -> PyResult<SessionStep> {
+    /// Supplied bankrolls are the starting balances for this round;
+    /// otherwise the last settled balances carry forward.
+    #[pyo3(signature = (bets, *, bankrolls = None))]
+    fn begin_round(
+        &mut self,
+        bets: Vec<f64>,
+        bankrolls: Option<Vec<f64>>,
+    ) -> PyResult<SessionStep> {
         self.open()?;
-        self.advance(Answer::Bets(bets))
+        match bankrolls {
+            Some(bankrolls) => self
+                .machine
+                .begin_round_with_bankrolls(bets, bankrolls)
+                .map(to_session_step)
+                .map_err(|e| step_error(&e)),
+            None => self.advance(Answer::Bets(bets)),
+        }
     }
 
     /// Answer the pending step: an action name for decision /

@@ -248,7 +248,12 @@ STREAM_CONFIGS = [
     _stream(
         "crafted-split-aces",
         rules={"allow_resplitting": True, "resplit_aces": True},
-        streams=[[1, 9, 1, 8, 1, 10, 10]],
+        streams=[[1, 9, 1, 8, 1, 10, 10, 10]],
+    ),
+    _stream(
+        "crafted-charlie",
+        rules={"five_card_charlie": True},
+        streams=[[2, 10, 2, 10, 2, 2, 2]],
     ),
     _stream("crafted-h17-soft-17-draw", streams=[[10, 1, 10, 6, 4, 9]]),
     _stream(

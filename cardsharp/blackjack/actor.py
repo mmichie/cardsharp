@@ -155,9 +155,6 @@ class Player(SimplePlayer):
                 f"{self.name} does not have enough money to split."
             )
 
-        # Check if splitting aces
-        is_splitting_aces = self.current_hand.cards[0].rank == Rank.ACE
-
         # Process the split
         self.money -= bet_for_current_hand
         self.total_bets += bet_for_current_hand
@@ -179,9 +176,6 @@ class Player(SimplePlayer):
 
         self.action_history.append([])
 
-        if is_splitting_aces:
-            self.must_stand_after_hit = True
-
     def surrender(self):
         """Player chooses to surrender, forfeiting half their bet."""
         if len(self.current_hand.cards) != 2:
@@ -199,11 +193,9 @@ class Player(SimplePlayer):
     def hit(self, card):
         """Player chooses to take another card."""
         self.current_hand.add_card(card)
-        if self.current_hand.value() > 21:
+        if self.current_hand.value() > 21 or self.must_stand_after_hit:
             self.hand_done[self.current_hand_index] = True
-        elif self.must_stand_after_hit:
-            self.hand_done[self.current_hand_index] = True
-            self.must_stand_after_hit = False
+        self.must_stand_after_hit = False
 
     def stand(self):
         """Player chooses to stand."""

@@ -138,7 +138,6 @@ var<private> p_nhands: array<u32, 7>;
 var<private> p_money_e8: array<i32, 7>;
 var<private> p_insured: array<u32, 7>;
 var<private> p_bj: array<u32, 7>;
-var<private> p_must_stand: array<u32, 7>;
 var<private> p_mult: array<u32, 7>;
 
 var<private> seg_cards_base: u32;
@@ -541,15 +540,15 @@ fn valid_actions_state(seat: u32, hand_index: u32) -> u32 {
     let i = seat * 4u + hand_index;
     let has_doubled = h_dbl_action[i] != 0u;
 
-    let is_split_ace = h_split[i] != 0u && contains_ace(i) && h_ncards[i] >= 2u;
+    let is_split_ace = h_split[i] != 0u && h_r1[i] == 1u;
+    var valid = V_HIT_STAND;
     if is_split_ace && !rule(RB_HIT_SPLIT_ACES) {
-        return V_STAND_ONLY;
+        valid = V_STAND_ONLY;
     }
 
-    var valid = V_HIT_STAND;
     if !has_doubled && h_ncards[i] == 2u {
         let afford = p_money_e8[seat] >= h_bet_e8[i];
-        if can_double_down(i) && afford {
+        if !is_split_ace && can_double_down(i) && afford {
             valid = valid | (1u << A_DOUBLE);
         }
         if can_split(i) && p_nhands[seat] < params.max_hands && afford {
@@ -598,13 +597,10 @@ fn valid_actions_property(seat: u32) -> u32 {
 }
 
 // round.rs PlayerRound::hit
-fn player_hit(seat: u32, i: u32, code: u32) {
+fn player_hit(i: u32, code: u32) {
     hand_add(i, code);
     if hval(i) > 21u {
         h_done[i] = 1u;
-    } else if p_must_stand[seat] != 0u {
-        h_done[i] = 1u;
-        p_must_stand[seat] = 0u;
     }
 }
 
@@ -635,26 +631,15 @@ fn player_action(seat: u32, hand_index: u32, action: u32) {
     }
 
     if action == A_HIT {
-        // Reference-engine quirk: any split hand containing an ace refuses
-        // the hit outright.
-        if h_split[i] != 0u && contains_ace(i) && h_ncards[i] > 1u {
-            h_done[i] = 1u;
-            return;
-        }
         let code = deal();
-        player_hit(seat, i, code);
+        player_hit(i, code);
         if is_five_card_charlie(i) {
-            h_done[i] = 1u;
-        } else if h_split[i] != 0u && contains_ace(i) && h_ncards[i] == 2u {
-            h_done[i] = 1u;
-        } else if hval(i) > 21u {
             h_done[i] = 1u;
         }
         return;
     }
 
     if action == A_SPLIT {
-        let is_splitting_aces = h_r1[i] == 1u;
         // PlayerRound::split: post the matching bet, move the second card.
         p_money_e8[seat] = p_money_e8[seat] - h_bet_e8[i];
         let moved = h_r2[i];
@@ -682,35 +667,21 @@ fn player_action(seat: u32, hand_index: u32, action: u32) {
         }
         h_split[i] = 1u;
         p_nhands[seat] = p_nhands[seat] + 1u;
-        if is_splitting_aces {
-            p_must_stand[seat] = 1u;
-        }
         // One card to the original hand, then one to the new hand (raw
         // adds, not hits, exactly as player_action deals them).
         let c1 = deal();
         hand_add(i, c1);
-        if is_splitting_aces {
-            h_done[i] = 1u;
-        }
         let c2 = deal();
         hand_add(j, c2);
-        if is_splitting_aces {
-            h_done[j] = 1u;
-        }
         return;
     }
 
     if action == A_DOUBLE {
-        // Cannot double on split aces; the action stays in the history.
-        if h_split[i] != 0u && contains_ace(i) {
-            return;
-        }
         p_money_e8[seat] = p_money_e8[seat] - h_bet_e8[i];
         h_bet_e8[i] = h_bet_e8[i] * 2;
         h_doubled[i] = 1u;
-        p_must_stand[seat] = 1u;
         let code = deal();
-        player_hit(seat, i, code);
+        player_hit(i, code);
         h_done[i] = 1u;
         return;
     }
@@ -748,7 +719,7 @@ fn any_live_hand() -> bool {
             if hval(i) > 21u {
                 continue;
             }
-            if hand_bj(i) {
+            if hand_bj(i) || is_five_card_charlie(i) {
                 continue;
             }
             return true;
@@ -774,6 +745,9 @@ fn hand_winner(i: u32, dealer_value: u32, dealer_blackjack: bool) -> u32 {
     }
     if dealer_blackjack {
         return W_DEALER;
+    }
+    if is_five_card_charlie(i) {
+        return W_PLAYER;
     }
     if player_value > 21u {
         return W_DEALER;
@@ -874,7 +848,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             p_money_e8[seat] = params.bankroll_e8 - bet;
             p_insured[seat] = 0u;
             p_bj[seat] = 0u;
-            p_must_stand[seat] = 0u;
             for (var h = 0u; h < 4u; h = h + 1u) {
                 reset_hand(seat * 4u + h);
             }
@@ -915,10 +888,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             if wants {
                 for (var seat = 0u; seat < params.n_players; seat = seat + 1u) {
-                    p_insured[seat] = 1u;
                     // buy_insurance(bets[0] / 2): even in eighth-units for
                     // quarter-representable bets (gated host-side).
-                    p_money_e8[seat] = p_money_e8[seat] - h_bet_e8[seat * 4u] / 2;
+                    let cost = h_bet_e8[seat * 4u] / 2;
+                    if p_money_e8[seat] >= cost {
+                        p_insured[seat] = 1u;
+                        p_money_e8[seat] = p_money_e8[seat] - cost;
+                    }
                 }
             }
         }
@@ -998,6 +974,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             break;
                         }
                         let valid = valid_actions_state(seat, hand_index);
+                        if valid == V_STAND_ONLY {
+                            h_done[i] = 1u;
+                            break;
+                        }
                         let action = decide(i, dealer_up, valid);
                         if valid_has(valid, action) {
                             player_action(seat, hand_index, action);

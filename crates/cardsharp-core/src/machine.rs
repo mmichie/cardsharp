@@ -182,6 +182,10 @@ pub enum StepError {
     IllegalAction(Action),
     /// Wrong number of bets for the table.
     BetCount { expected: usize, got: usize },
+    /// Wrong number of starting bankrolls for the table.
+    BankrollCount { expected: usize, got: usize },
+    /// A starting bankroll was non-finite.
+    InvalidBankroll { seat: usize, money: f64 },
     /// A bet fell outside the table limits.
     BetOutsideLimits {
         seat: usize,
@@ -211,6 +215,12 @@ impl fmt::Display for StepError {
             }
             StepError::BetCount { expected, got } => {
                 write!(f, "expected {expected} bets, got {got}")
+            }
+            StepError::BankrollCount { expected, got } => {
+                write!(f, "expected {expected} bankrolls, got {got}")
+            }
+            StepError::InvalidBankroll { seat, money } => {
+                write!(f, "seat {seat}: bankroll {money} must be finite")
             }
             StepError::BetOutsideLimits {
                 seat,
@@ -253,6 +263,7 @@ enum Reply {
 /// far, and what it is waiting for.
 struct LiveRound {
     bets: Vec<f64>,
+    bankrolls: Vec<f64>,
     log: Vec<Reply>,
     pending: Option<Pending>,
 }
@@ -508,18 +519,7 @@ impl<S: DealSource + Clone> RoundMachine<S> {
     /// survives it.
     pub fn step(&mut self, answer: Answer) -> Result<Step, StepError> {
         match answer {
-            Answer::Bets(bets) => {
-                if self.round.is_some() {
-                    return Err(StepError::RoundInProgress);
-                }
-                self.validate_bets(&bets)?;
-                self.round = Some(LiveRound {
-                    bets,
-                    log: Vec::new(),
-                    pending: None,
-                });
-                self.replay()
-            }
+            Answer::Bets(bets) => self.begin_round_with_bankrolls(bets, self.money.clone()),
             Answer::Insurance(yes) => {
                 self.push(Reply::Insure(yes), |pending| match pending.kind {
                     AskKind::Insurance => Ok(()),
@@ -543,31 +543,53 @@ impl<S: DealSource + Clone> RoundMachine<S> {
         }
     }
 
-    fn validate_bets(&self, bets: &[f64]) -> Result<(), StepError> {
-        if bets.len() != self.money.len() {
+    /// Start a round using balances supplied by the caller, preserving the shoe.
+    /// Publish the new balances only when the round settles.
+    pub fn begin_round_with_bankrolls(
+        &mut self,
+        bets: Vec<f64>,
+        bankrolls: Vec<f64>,
+    ) -> Result<Step, StepError> {
+        if self.round.is_some() {
+            return Err(StepError::RoundInProgress);
+        }
+        let expected = self.n_players();
+        if bankrolls.len() != expected {
+            return Err(StepError::BankrollCount {
+                expected,
+                got: bankrolls.len(),
+            });
+        }
+        if bets.len() != expected {
             return Err(StepError::BetCount {
-                expected: self.money.len(),
+                expected,
                 got: bets.len(),
             });
         }
-        for (seat, bet) in bets.iter().enumerate() {
-            if *bet < self.rules.min_bet || *bet > self.rules.max_bet {
+        let limits = self.rules.min_bet..=self.rules.max_bet;
+        for (seat, (&bet, &money)) in bets.iter().zip(&bankrolls).enumerate() {
+            if !bet.is_finite() || !limits.contains(&bet) {
                 return Err(StepError::BetOutsideLimits {
                     seat,
-                    bet: *bet,
+                    bet,
                     min: self.rules.min_bet,
                     max: self.rules.max_bet,
                 });
             }
-            if *bet > self.money[seat] {
-                return Err(StepError::BetExceedsBankroll {
-                    seat,
-                    bet: *bet,
-                    money: self.money[seat],
-                });
+            if !money.is_finite() {
+                return Err(StepError::InvalidBankroll { seat, money });
+            }
+            if bet > money {
+                return Err(StepError::BetExceedsBankroll { seat, bet, money });
             }
         }
-        Ok(())
+        self.round = Some(LiveRound {
+            bets,
+            bankrolls,
+            log: Vec::new(),
+            pending: None,
+        });
+        self.replay()
     }
 
     /// Validate an answer against the pending ask and append it to the
@@ -602,7 +624,12 @@ impl<S: DealSource + Clone> RoundMachine<S> {
             dealt: 0,
         };
         let mut decider = ReplayDecider::new(&live.bets, &live.log);
-        let seats: Vec<PlayerRound> = money.iter().map(|m| PlayerRound::new(*m)).collect();
+        let seats: Vec<PlayerRound> = live
+            .bankrolls
+            .iter()
+            .copied()
+            .map(PlayerRound::new)
+            .collect();
         let outcome = play_round(&mut scratch, rules, cfg, &mut decider, seats);
         let ask = decider.ask.take();
 
@@ -746,6 +773,14 @@ mod tests {
     #[test]
     fn bets_are_validated_against_the_table_and_the_bankroll() {
         let mut t = table(&[10, 9, 6, 8]);
+        for bet in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                t.step(Answer::Bets(vec![bet])),
+                Err(StepError::BetOutsideLimits { .. })
+            ));
+            assert!(!t.round_active());
+            assert_eq!(t.money(), &[1000.0]);
+        }
         assert_eq!(
             t.step(Answer::Bets(vec![10.0, 10.0])).unwrap_err(),
             StepError::BetCount {
@@ -846,6 +881,133 @@ mod tests {
         // 5 staked, 15 back, 10 bet lost: the hedge is exactly even.
         assert_eq!(insured(true), 0.0);
         assert_eq!(insured(false), -10.0);
+    }
+
+    #[test]
+    fn a_seat_cannot_buy_insurance_with_its_entire_bankroll_wagered() {
+        let mut t = table(&[10, 1, 6, 9]);
+        let step = t
+            .begin_round_with_bankrolls(vec![10.0], vec![10.0])
+            .unwrap();
+        let a = ask(&step);
+        assert_eq!(a.kind, AskKind::Play);
+        assert_eq!(a.players[0].money, 0.0);
+        assert!(!a.valid.double);
+        t.step(Answer::Action(Action::Stand)).unwrap();
+        assert_eq!(t.money(), &[0.0]);
+    }
+
+    #[test]
+    fn hit_split_aces_allows_a_hit_after_the_replacement_card() {
+        let mut t = RoundMachine::new(
+            Rules {
+                hit_split_aces: true,
+                ..Default::default()
+            },
+            stream(&[1, 9, 1, 8, 4, 5, 6]),
+            vec![100.0],
+        );
+        t.step(Answer::Bets(vec![10.0])).unwrap();
+        let step = t.step(Answer::Action(Action::Split)).unwrap();
+        assert!(ask(&step).valid.hit);
+        assert!(!ask(&step).valid.double);
+        let step = t.step(Answer::Action(Action::Hit)).unwrap();
+        assert_eq!(ask(&step).players[0].hands[0], vec![1, 4, 6]);
+    }
+
+    #[test]
+    fn aces_can_be_resplit_without_enabling_hits() {
+        let mut t = RoundMachine::new(
+            Rules {
+                allow_resplitting: true,
+                resplit_aces: true,
+                ..Default::default()
+            },
+            stream(&[1, 9, 1, 8, 1, 5, 8, 9]),
+            vec![100.0],
+        );
+        t.step(Answer::Bets(vec![10.0])).unwrap();
+        let step = t.step(Answer::Action(Action::Split)).unwrap();
+        assert!(ask(&step).valid.split);
+        assert!(!ask(&step).valid.hit);
+        let step = t.step(Answer::Action(Action::Split)).unwrap();
+        assert_eq!(
+            finished(&step).record.players[0].hands,
+            vec![vec![1, 8], vec![1, 5], vec![1, 9]]
+        );
+    }
+
+    #[test]
+    fn a_double_down_bust_does_not_end_the_next_hands_hit() {
+        let mut t = RoundMachine::new(
+            Rules {
+                allow_double_after_split: true,
+                ..Default::default()
+            },
+            stream(&[8, 9, 8, 8, 9, 3, 10, 2]),
+            vec![100.0],
+        );
+        t.step(Answer::Bets(vec![10.0])).unwrap();
+        t.step(Answer::Action(Action::Split)).unwrap();
+        t.step(Answer::Action(Action::Double)).unwrap();
+        let step = t.step(Answer::Action(Action::Hit)).unwrap();
+        assert_eq!(ask(&step).hand_index, 1);
+        assert_eq!(ask(&step).players[0].hands[1], vec![8, 3, 2]);
+        assert!(ask(&step).valid.hit);
+    }
+
+    #[test]
+    fn five_card_charlie_wins_unless_the_dealer_has_a_natural() {
+        for (hole_card, winner, bankroll) in [(2, "player", 110.0), (1, "dealer", 90.0)] {
+            let mut t = RoundMachine::new(
+                Rules {
+                    five_card_charlie: true,
+                    ..Default::default()
+                },
+                stream(&[2, 10, 2, hole_card, 2, 2, 2]),
+                vec![100.0],
+            );
+            t.step(Answer::Bets(vec![10.0])).unwrap();
+            t.step(Answer::Action(Action::Hit)).unwrap();
+            t.step(Answer::Action(Action::Hit)).unwrap();
+            let step = t.step(Answer::Action(Action::Hit)).unwrap();
+            let result = &finished(&step).record;
+            assert_eq!(result.players[0].winners, vec![winner]);
+            assert_eq!(result.cards_consumed, 7);
+            assert_eq!(t.money(), &[bankroll]);
+        }
+    }
+
+    #[test]
+    fn conditional_settlement_prices_charlie_as_a_fixed_payout() {
+        let rules = Rules {
+            five_card_charlie: true,
+            dealer_peek: true,
+            ..Default::default()
+        };
+        let mut shoe = stream(&[2, 10, 10, 2, 8, 2, 2, 2, 2, 5, 8]);
+        let config = RoundConfig {
+            initial_bankroll: 100.0,
+            conditional_settlement: true,
+        };
+        let answers = [
+            Reply::Act(Action::Hit),
+            Reply::Act(Action::Hit),
+            Reply::Act(Action::Hit),
+            Reply::Act(Action::Stand),
+        ];
+        let mut decider = ReplayDecider::new(&[10.0, 10.0], &answers);
+        let result = play_round(
+            &mut shoe,
+            &rules,
+            &config,
+            &mut decider,
+            vec![PlayerRound::new(100.0); 2],
+        )
+        .unwrap();
+        assert_eq!(result.conditional_net, Some(10.0));
+        assert_eq!(result.players[0].net(), 10.0);
+        assert_eq!(result.players[1].net(), 10.0);
     }
 
     #[test]

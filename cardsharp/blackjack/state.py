@@ -352,6 +352,9 @@ class PlayersTurnState(GameState):
 
                 while not player.hand_done[hand_index]:
                     valid_actions = self.get_valid_actions(game, player, hand_index)
+                    if valid_actions == [Action.STAND]:
+                        player.hand_done[hand_index] = True
+                        break
 
                     # Cache valid_actions so strategy doesn't recompute
                     player._cached_valid_actions = valid_actions
@@ -399,29 +402,23 @@ class PlayersTurnState(GameState):
         hand_actions = player.action_history[hand_index]
         has_doubled = Action.DOUBLE in hand_actions
 
-        # Check if this is a split ace hand that already has two cards
         is_split_ace = (
-            hand.is_split
-            and any(card.rank == Rank.ACE for card in hand.cards)
-            and len(hand.cards) >= 2
+            hand.is_split and len(hand.cards) >= 2 and hand.cards[0].rank == Rank.ACE
         )
-
-        # Use variant rules for split aces if available
         if is_split_ace:
-            if (
-                game.rules._action_validator
-                and not game.rules._action_validator.can_hit_split_aces()
-            ):
-                return [
-                    Action.STAND
-                ]  # Split aces can only stand after receiving one card
-            elif not game.rules._action_validator:
-                return [Action.STAND]  # Classic rules: Split aces can only stand
+            validator = game.rules._action_validator
+            can_hit = (
+                validator.can_hit_split_aces()
+                if validator
+                else game.rules.hit_split_aces
+            )
+            if not can_hit:
+                valid_actions = [Action.STAND]
 
         # Only allow double down if haven't already doubled
         if not has_doubled and len(hand.cards) == 2:
             # Check double down based on game rules and hand value
-            if game.rules.can_double_down(hand):
+            if not is_split_ace and game.rules.can_double_down(hand):
                 if player.can_afford(player.bets[hand_index]):
                     valid_actions.append(Action.DOUBLE)
 
@@ -454,16 +451,6 @@ class PlayersTurnState(GameState):
         player.action_history[player.current_hand_index].append(action)
 
         if action == Action.HIT:
-            # Check if this is a split ace hand before allowing the hit
-            if (
-                player.current_hand.is_split
-                and any(card.rank == Rank.ACE for card in player.current_hand.cards)
-                and len(player.current_hand.cards) > 1
-            ):
-                game.output(f"{player.name} cannot hit on split aces.")
-                player.hand_done[player.current_hand_index] = True
-                return
-
             card = game.shoe.deal()
             player.hit(card)
             game.add_visible_card(card)
@@ -473,24 +460,12 @@ class PlayersTurnState(GameState):
             if game.rules.is_five_card_charlie(player.current_hand):
                 game.output(f"{player.name} has Five-card Charlie!")
                 player.hand_done[player.current_hand_index] = True
-            # Force stand on split aces after receiving one card
-            elif (
-                player.current_hand.is_split
-                and any(card.rank == Rank.ACE for card in player.current_hand.cards)
-                and len(player.current_hand.cards) == 2
-            ):
-                player.hand_done[player.current_hand_index] = True
-                game.output(
-                    f"{player.name}'s split ace stands automatically."
-                )
             elif player.is_busted():
                 game.output(f"{player.name} has busted.")
                 player.hand_done[player.current_hand_index] = True
 
         elif action == Action.SPLIT:
             curr_index = player.current_hand_index
-            is_splitting_aces = player.current_hand.cards[0].rank == Rank.ACE
-
             decision_logger.log_hand_transition(
                 player.name,
                 curr_index,
@@ -517,26 +492,7 @@ class PlayersTurnState(GameState):
                     f"Split hand {i} now has: {[str(c) for c in player.hands[i].cards]}"
                 )
 
-                # If splitting aces, automatically stand after dealing one card
-                if is_splitting_aces:
-                    player.hand_done[i] = True
-                    game.output(
-                        f"Split ace hand {i + 1} stands automatically."
-                    )
-                    decision_logger.logger.info(
-                        f"Split ace restriction: Hand {i} forced to stand"
-                    )
-
         elif action == Action.DOUBLE:
-            # Prevent doubling down on split aces
-            if player.current_hand.is_split and any(
-                card.rank == Rank.ACE for card in player.current_hand.cards
-            ):
-                game.output(
-                    f"{player.name} cannot double down on split aces."
-                )
-                return
-
             player.double_down()
             card = game.shoe.deal()
             player.hit(card)
@@ -597,6 +553,8 @@ class DealersTurnState(GameState):
                     # also has a natural -- already determined by the two
                     # dealt dealer cards, never by further draws. (is_blackjack
                     # is False for split hands, which do need a dealer total.)
+                    continue
+                if game.rules.is_five_card_charlie(hand):
                     continue
                 return True
         return False
@@ -684,8 +642,9 @@ class EndRoundState(GameState):
                 player_hand_value = hand.value()
                 player_blackjack = hand.is_blackjack
 
-                # Use variant's win resolver if available
-                if game.win_resolver:
+                if game.rules.is_five_card_charlie(hand) and not dealer_blackjack:
+                    winner = "player"
+                elif game.win_resolver:
                     winner = game.win_resolver.resolve(
                         hand,
                         game.dealer.current_hand,
@@ -701,9 +660,6 @@ class EndRoundState(GameState):
                         winner = "player"
                     elif dealer_blackjack and player_blackjack:
                         winner = "draw"
-                    # Check for Five-card Charlie (automatic win unless dealer has blackjack)
-                    elif game.rules.is_five_card_charlie(hand) and not dealer_blackjack:
-                        winner = "player"
                     elif player_hand_value > 21:
                         winner = "dealer"
                     elif (

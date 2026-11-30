@@ -13,8 +13,10 @@ import random
 
 import pytest
 
+from cardsharp.baccarat.game import BaccaratGame
 from cardsharp.common.card import Card
 from cardsharp.common.shoe import Shoe
+from cardsharp.dragon_tiger.game import DragonTigerGame
 
 
 def deal_n(shoe: Shoe, n: int) -> list[Card]:
@@ -24,6 +26,21 @@ def deal_n(shoe: Shoe, n: int) -> list[Card]:
         assert isinstance(card, Card)
         out.append(card)
     return out
+
+
+@pytest.mark.parametrize("game_type", [BaccaratGame, DragonTigerGame])
+def test_game_defers_cut_card_shuffle_to_the_next_round(game_type):
+    shoe = Shoe(num_decks=1, penetration=0.75)
+    deal_n(shoe, 38)
+    game = game_type(shoe=shoe)
+
+    game.play_round()
+    assert shoe.is_cut_card_reached()
+    assert shoe.next_card_index >= 40
+
+    game.play_round()
+    assert shoe.next_card_index <= 6
+    assert not shoe.is_cut_card_reached()
 
 
 class TestRoundAwareDealing:

@@ -175,7 +175,6 @@ pub struct PlayerRound {
     pub total_winnings: f64,
     pub blackjack: bool,
     pub winners: Vec<Winner>,
-    must_stand_after_hit: bool,
 }
 
 impl PlayerRound {
@@ -194,7 +193,6 @@ impl PlayerRound {
             total_winnings: 0.0,
             blackjack: false,
             winners: Vec::new(),
-            must_stand_after_hit: false,
         }
     }
 
@@ -239,15 +237,11 @@ impl PlayerRound {
         self.insurance = 0.0;
     }
 
-    /// Mirrors `Player.hit`: bust ends the hand; a pending forced stand
-    /// (from doubling) consumes itself on a non-busting card.
+    /// Busting ends this hand.
     fn hit(&mut self, hand_index: usize, card: Rank) {
         self.hands[hand_index].add(card);
         if self.hands[hand_index].value() > 21 {
             self.hand_done[hand_index] = true;
-        } else if self.must_stand_after_hit {
-            self.hand_done[hand_index] = true;
-            self.must_stand_after_hit = false;
         }
     }
 
@@ -266,7 +260,6 @@ impl PlayerRound {
         self.money -= bet;
         self.total_bets += bet;
         self.bets[hand_index] *= 2.0;
-        self.must_stand_after_hit = true;
     }
 
     /// Mirrors `Player.split`: moves the second card into a new hand and
@@ -274,7 +267,6 @@ impl PlayerRound {
     /// job (as in `PlayersTurnState.player_action`).
     fn split(&mut self, hand_index: usize) {
         let bet = self.bets[hand_index];
-        let is_splitting_aces = self.hands[hand_index].ranks()[0] == Rank::Ace;
 
         self.money -= bet;
         self.total_bets += bet;
@@ -292,10 +284,6 @@ impl PlayerRound {
         self.bets.push(bet);
         self.original_bets.push(bet);
         self.action_history.push(Vec::new());
-
-        if is_splitting_aces {
-            self.must_stand_after_hit = true;
-        }
     }
 }
 
@@ -388,8 +376,10 @@ pub fn play_round<S: DealSource, D: Decider>(
     // same for every seat, preserving the old single-question semantics.
     if dealer_up == Rank::Ace && rules.allow_insurance {
         for seat in 0..players.len() {
-            if decider.wants_insurance(seat, &players, dealer_up) {
-                let insurance_bet = players[seat].bets[0] / 2.0;
+            let insurance_bet = players[seat].bets[0] / 2.0;
+            if players[seat].can_afford(insurance_bet)
+                && decider.wants_insurance(seat, &players, dealer_up)
+            {
                 players[seat].buy_insurance(insurance_bet);
             }
         }
@@ -434,7 +424,7 @@ pub fn play_round<S: DealSource, D: Decider>(
     }
 
     // EndRoundState.
-    calculate_winner(&mut players, &dealer);
+    calculate_winner(&mut players, &dealer, rules);
     resolve_no_peek_insurance(&mut players, &dealer, rules);
     handle_payouts(&mut players, &dealer, rules);
 
@@ -471,12 +461,17 @@ fn conditional_round_net<S: DealSource>(
     cfg: &RoundConfig,
 ) -> Option<f64> {
     let mut live = Vec::new();
+    let mut fixed_payout = 0.0;
     for player in players {
         for (i, hand) in player.hands.iter().enumerate() {
             if i < player.bets.len() && player.bets[i] <= 0.0 {
                 continue;
             }
             if hand.is_empty() || hand.value() > 21 || hand.is_blackjack() {
+                continue;
+            }
+            if rules.is_five_card_charlie(hand) && !dealer.is_blackjack() {
+                fixed_payout += 2.0 * player.bets[i];
                 continue;
             }
             live.push(LiveHand {
@@ -505,7 +500,7 @@ fn conditional_round_net<S: DealSource>(
 
     let money_now: f64 = players.iter().map(|p| p.money).sum();
     let bankrolls = cfg.initial_bankroll * players.len() as f64;
-    Some(money_now + expected_payout - bankrolls)
+    Some(money_now + fixed_payout + expected_payout - bankrolls)
 }
 
 /// Early surrender offer, before the dealer peeks. The Python engine asks
@@ -565,14 +560,17 @@ fn valid_actions_state(player: &PlayerRound, hand_index: usize, rules: &Rules) -
     let hand = &player.hands[hand_index];
     let has_doubled = player.action_history[hand_index].contains(&Action::Double);
 
-    let is_split_ace = hand.is_split() && hand.contains_ace() && hand.len() >= 2;
-    if is_split_ace && !rules.hit_split_aces {
-        return ValidActions::stand_only();
-    }
-
-    let mut valid = ValidActions::hit_stand();
+    let is_split_ace = hand.is_split() && hand.ranks().first() == Some(&Rank::Ace);
+    let mut valid = if is_split_ace && !rules.hit_split_aces {
+        ValidActions::stand_only()
+    } else {
+        ValidActions::hit_stand()
+    };
     if !has_doubled && hand.len() == 2 {
-        if rules.can_double_down(hand) && player.can_afford(player.bets[hand_index]) {
+        if !is_split_ace
+            && rules.can_double_down(hand)
+            && player.can_afford(player.bets[hand_index])
+        {
             valid.double = true;
         }
         if rules.can_split(hand)
@@ -646,6 +644,10 @@ fn players_turn<S: DealSource, D: Decider>(
             }
             while !players[seat].hand_done[hand_index] {
                 let valid = valid_actions_state(&players[seat], hand_index, rules);
+                if valid == ValidActions::stand_only() {
+                    players[seat].hand_done[hand_index] = true;
+                    break;
+                }
                 let action = decider.decide(
                     seat,
                     hand_index,
@@ -686,34 +688,15 @@ fn player_action<S: DealSource, D: Decider>(
 
     match action {
         Action::Hit => {
-            // Quirk preserved from the reference engine: any split hand
-            // that CONTAINS an ace refuses the hit (not just split-ace
-            // pairs) -- e.g. a split 7,7 hand that drew an ace is forced
-            // to stand even though the chart may say hit.
-            let hand = &player.hands[hand_index];
-            if hand.is_split() && hand.contains_ace() && hand.len() > 1 {
-                player.hand_done[hand_index] = true;
-                return Ok(());
-            }
-
             let card = deal_card(shoe, decider)?;
             player.hit(hand_index, card);
 
-            let hand = &player.hands[hand_index];
-            if rules.is_five_card_charlie(hand) {
-                player.hand_done[hand_index] = true;
-            } else if hand.is_split() && hand.contains_ace() && hand.len() == 2 {
-                // Split ace stands automatically after one card (dead code
-                // in practice -- split hands always start at two cards --
-                // but mirrored from the reference).
-                player.hand_done[hand_index] = true;
-            } else if hand.value() > 21 {
+            if rules.is_five_card_charlie(&player.hands[hand_index]) {
                 player.hand_done[hand_index] = true;
             }
         }
 
         Action::Split => {
-            let is_splitting_aces = player.hands[hand_index].ranks()[0] == Rank::Ace;
             player.split(hand_index);
 
             // One card to the original hand, then one to the new hand.
@@ -721,19 +704,10 @@ fn player_action<S: DealSource, D: Decider>(
             for i in [hand_index, new_hand_index] {
                 let card = deal_card(shoe, decider)?;
                 player.hands[i].add(card);
-                if is_splitting_aces {
-                    player.hand_done[i] = true;
-                }
             }
         }
 
         Action::Double => {
-            // Cannot double on split aces; the action was still recorded
-            // in the history (as in the reference).
-            let hand = &player.hands[hand_index];
-            if hand.is_split() && hand.contains_ace() {
-                return Ok(());
-            }
             player.double_down(hand_index);
             let card = deal_card(shoe, decider)?;
             player.hit(hand_index, card);
@@ -761,7 +735,7 @@ fn dealers_turn<S: DealSource, D: Decider>(
     rules: &Rules,
     decider: &mut D,
 ) -> Result<(), OutOfCards> {
-    if any_live_hand(players) {
+    if any_live_hand(players, rules) {
         while rules.should_dealer_hit(dealer) {
             dealer.add(deal_card(shoe, decider)?);
         }
@@ -769,7 +743,7 @@ fn dealers_turn<S: DealSource, D: Decider>(
     Ok(())
 }
 
-fn any_live_hand(players: &[PlayerRound]) -> bool {
+fn any_live_hand(players: &[PlayerRound], rules: &Rules) -> bool {
     for player in players {
         for (i, hand) in player.hands.iter().enumerate() {
             if i < player.bets.len() && player.bets[i] <= 0.0 {
@@ -781,7 +755,7 @@ fn any_live_hand(players: &[PlayerRound]) -> bool {
             if hand.value() > 21 {
                 continue; // busted: loses regardless of dealer total
             }
-            if hand.is_blackjack() {
+            if hand.is_blackjack() || rules.is_five_card_charlie(hand) {
                 continue; // outcome fixed by the dealt dealer cards
             }
             return true;
@@ -794,7 +768,7 @@ fn any_live_hand(players: &[PlayerRound]) -> bool {
 /// The branch chain transliterates the resolver clause-for-clause, so
 /// same-bodied arms are intentional.
 #[allow(clippy::if_same_then_else)]
-fn calculate_winner(players: &mut [PlayerRound], dealer: &Hand) {
+fn calculate_winner(players: &mut [PlayerRound], dealer: &Hand, rules: &Rules) {
     let dealer_value = dealer.value();
     let dealer_blackjack = dealer.is_blackjack();
 
@@ -809,6 +783,8 @@ fn calculate_winner(players: &mut [PlayerRound], dealer: &Hand) {
                 Winner::Player
             } else if dealer_blackjack {
                 Winner::Dealer
+            } else if rules.is_five_card_charlie(hand) {
+                Winner::Player
             } else if player_value > 21 {
                 Winner::Dealer
             } else if dealer_value > 21 {

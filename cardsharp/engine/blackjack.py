@@ -14,6 +14,7 @@ layer reads and occasionally mutates it), but no game rules live here.
 """
 
 import asyncio
+import math
 import time
 from typing import Any, Dict, List, Optional
 
@@ -24,12 +25,6 @@ from cardsharp.blackjack.rules import Rules
 from cardsharp.engine.base import CardsharpEngine
 from cardsharp.events import EngineEventType
 from cardsharp.state import DealerState, GameStage, GameState, HandState, PlayerState
-
-# Sessions meter their own per-seat money from a uniform starting
-# bankroll; the engine is the bankroll authority (per-player balances
-# live in GameState), so the session just gets a bankroll high enough
-# that its internal affordability checks never bind.
-_SESSION_BANKROLL = 1e12
 
 _ACTIONS_BY_NAME = {a.value: a for a in Action}
 
@@ -93,7 +88,7 @@ class BlackjackEngine(CardsharpEngine):
 
         self._session = None
         self._session_seats = 0
-        self._pending_bets: Dict[str, float] = {}
+        self._pending_bets: Dict[str, tuple[float, float]] = {}
         self._external_actions: Optional[asyncio.Queue] = None
         self._current_decision_player: Optional[str] = None
         self._round_active = False
@@ -118,6 +113,7 @@ class BlackjackEngine(CardsharpEngine):
 
     async def start_game(self) -> None:
         self._close_session()
+        self._pending_bets.clear()
         self.state = GameState(rules=self.rules)
         self.event_bus.emit(
             EngineEventType.GAME_CREATED,
@@ -155,10 +151,18 @@ class BlackjackEngine(CardsharpEngine):
         player = self._player(player_id)
         if player is None:
             raise ValueError(f"Player {player_id} not found")
+        if player_id in self._pending_bets:
+            raise ValueError("Player already has a bet this round")
+        if not math.isfinite(amount) or not (
+            self.rules_obj.min_bet <= amount <= self.rules_obj.max_bet
+        ):
+            raise ValueError("Bet outside table limits")
+        if not math.isfinite(player.balance):
+            raise ValueError("Player balance must be finite")
         if amount > player.balance:
             raise ValueError("Bet exceeds balance")
 
-        self._pending_bets[player_id] = amount
+        self._pending_bets[player_id] = (amount, player.balance)
         # Debit the balance and seat an (empty) hand, as the old engine's
         # bet transition did.
         self._update_player(
@@ -238,7 +242,6 @@ class BlackjackEngine(CardsharpEngine):
         self._session = open_session(
             self.rules_obj,
             n_players=seats,
-            bankroll=_SESSION_BANKROLL,
             seed=self.config.get("seed"),
             cards=self.config.get("card_stream"),  # test hook: injected deal
         )
@@ -260,25 +263,27 @@ class BlackjackEngine(CardsharpEngine):
             self._session_seats = 0
 
     async def _play_round(self) -> None:
-        self._ensure_session()
-        roster = list(self.state.players)
-        bets = [self._pending_bets[p.id] for p in roster]
+        from dataclasses import replace
 
-        self.state = self._with_stage(GameStage.DEALING)
-        self.event_bus.emit(
-            EngineEventType.ROUND_STARTED,
-            {
-                "game_id": self.state.id,
-                "round_id": str(self.state.round_number),
-                "player_count": len(roster),
-                "timestamp": time.time(),
-            },
-        )
+        betting_state = self.state
+        roster = list(betting_state.players)
+        bets, bankrolls = zip(*(self._pending_bets[p.id] for p in roster))
 
         self._round_active = True
         self._external_actions = asyncio.Queue()
         try:
-            step = self._session.begin_round(bets)
+            self._ensure_session()
+            self.state = self._with_stage(GameStage.DEALING)
+            self.event_bus.emit(
+                EngineEventType.ROUND_STARTED,
+                {
+                    "game_id": self.state.id,
+                    "round_id": str(self.state.round_number),
+                    "player_count": len(roster),
+                    "timestamp": time.time(),
+                },
+            )
+            step = self._session.begin_round(bets, bankrolls=bankrolls)
             self._emit_initial_deal(step, roster)
             self._project_step(step, roster)
             await self.render_state()
@@ -287,6 +292,18 @@ class BlackjackEngine(CardsharpEngine):
                 step = await self._answer_step(step, roster)
                 self._project_step(step, roster)
                 await self.render_state()
+        except (Exception, asyncio.CancelledError):
+            if self._session is not None and self._session.round_active:
+                self._close_session()
+            self._pending_bets.clear()
+            self.state = replace(
+                betting_state,
+                players=[
+                    replace(player, balance=bankroll, hands=[], current_hand_index=0)
+                    for player, bankroll in zip(roster, bankrolls)
+                ],
+            )
+            raise
         finally:
             self._round_active = False
             self._current_decision_player = None
@@ -294,7 +311,7 @@ class BlackjackEngine(CardsharpEngine):
 
         record = step.result
         self._emit_dealer_reveal(record)
-        self._settle_round(record, roster, bets)
+        self._settle_round(record, roster)
 
     async def _answer_step(self, step, roster):
         """Resolve one pending decision: adapter answer or external push."""
@@ -355,11 +372,13 @@ class BlackjackEngine(CardsharpEngine):
             )
         )
         external_task = asyncio.ensure_future(self._external_actions.get())
-        done, pending = await asyncio.wait(
-            {adapter_task, external_task}, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
+        tasks = {adapter_task, external_task}
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
         winner = done.pop()
         try:
             return winner.result()
@@ -425,8 +444,7 @@ class BlackjackEngine(CardsharpEngine):
     def _emit_action_cards(self, action, player, seat, prev_step, next_step) -> None:
         """Cards drawn by the applied action. Keyed on the action (hit
         and double draw one to the acting hand; split draws one to each
-        affected hand) and guarded by actual growth, so refused draws
-        (the split-ace quirks) emit nothing."""
+        affected hand) and guarded by actual hand growth."""
         if action not in (Action.HIT, Action.DOUBLE, Action.SPLIT):
             return
         prev_hands = self._hands_of(prev_step, seat)
@@ -530,17 +548,13 @@ class BlackjackEngine(CardsharpEngine):
             current_player_index=step.seat if not final else 0,
         )
 
-    def _settle_round(self, record, roster, bets) -> None:
+    def _settle_round(self, record, roster) -> None:
         """Apply round results to balances, announce, and reset for the
         next round."""
         from dataclasses import replace
 
-        # The balance was debited by the bet at place_bet time; the
-        # record's net is relative to the round start, so the final
-        # balance is (debited + bet) + net.
         new_balances = {
-            base.id: (self._player(base.id).balance + bets[i]) + record.players[i].net
-            for i, base in enumerate(roster)
+            base.id: seat.money for base, seat in zip(roster, record.players)
         }
         self.state = self._replace(
             players=[

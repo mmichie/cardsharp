@@ -196,11 +196,12 @@ class BaccaratGame:
         # Reset for new round
         self.reset_hands()
 
-        # Deal initial cards
-        self.deal_initial_cards()
-
-        # Apply drawing rules
-        self.apply_drawing_rules()
+        self.shoe.begin_round()
+        try:
+            self.deal_initial_cards()
+            self.apply_drawing_rules()
+        finally:
+            self.shoe.end_round()
 
         # Determine outcome
         outcome = self.determine_outcome()

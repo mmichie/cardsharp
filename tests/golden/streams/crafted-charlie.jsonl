@@ -1,0 +1,3 @@
+{"header":{"always_insure":false,"bankroll":1000.0,"cards_per_stream":null,"conditional_settlement":false,"config":"crafted-charlie","counting":false,"n_players":1,"n_streams":1,"rules":{"five_card_charlie":true},"seed":null,"weights":null}}
+{"cards":[2,10,2,10,2,2,2],"stream":0}
+{"record":{"conditional_net":null,"consumed":7,"dealer":[10,10],"players":[{"actions":[["hit","hit","hit"]],"bets":[0.0],"blackjack":false,"hands":[[2,2,2,2,2]],"initial_bet":10.0,"money":1010.0,"net":10.0,"original_bets":[10.0],"total_bet":10.0,"winners":["player"]}]},"round":0,"stream":0}
