@@ -522,7 +522,7 @@ fn early_surrender_phase<D: Decider>(
     decider: &mut D,
 ) {
     for seat in 0..players.len() {
-        if players[seat].hand_done[0] {
+        if players[seat].hand_done[0] || players[seat].hands[0].is_blackjack() {
             continue;
         }
         let valid = valid_actions_property(&players[seat], rules);

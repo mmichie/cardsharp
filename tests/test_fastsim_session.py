@@ -377,6 +377,29 @@ def test_session_early_surrender_flow():
     session.close()
 
 
+@pytest.mark.parametrize("dealer_peek", [True, False], ids=["peek", "no-peek"])
+@pytest.mark.parametrize(
+    "dealer_hole, natural_net",
+    [pytest.param(7, 15.0, id="natural-wins"), pytest.param(1, 0.0, id="push")],
+)
+def test_session_natural_skips_early_surrender(dealer_peek, dealer_hole, natural_net):
+    rules = make_rules(dealer_peek=dealer_peek, allow_early_surrender=True)
+    # Seat 0 has blackjack, seat 1 has 16, and the dealer shows a ten.
+    session = open_session(
+        rules, n_players=2, bankroll=100.0, cards=[1, 10, 10, 13, 6, dealer_hole]
+    )
+    try:
+        step = session.begin_round([10.0, 10.0])
+        assert (step.phase, step.seat) == ("early_surrender", 1)
+        step = session.apply("surrender")
+        assert step.phase == "round_over"
+        assert step.result.cards_consumed == 6
+        assert [player.net for player in step.result.players] == [natural_net, -5.0]
+        assert session.money == [100.0 + natural_net, 95.0]
+    finally:
+        session.close()
+
+
 def test_session_early_surrender_only_accepts_surrender_or_stand():
     rules = make_rules(allow_early_surrender=True)
     session = open_session(rules, bankroll=100.0, cards=[8, 9, 8, 9, 10, 5])

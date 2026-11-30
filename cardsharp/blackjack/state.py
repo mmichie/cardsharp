@@ -222,7 +222,11 @@ class OfferInsuranceState(GameState):
         # not allow_early_surrender.
         if game.rules.can_early_surrender():
             for player in game.players:
-                if player.done or player.hand_done[0]:
+                if (
+                    player.done
+                    or player.hand_done[0]
+                    or player.current_hand.is_blackjack
+                ):
                     continue
                 action = player.decide_action(dealer_up_card=dealer_up_card)
                 if action == Action.SURRENDER:

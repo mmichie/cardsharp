@@ -903,7 +903,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if rule(RB_ALLOW_EARLY_SURRENDER) {
             for (var seat = 0u; seat < params.n_players; seat = seat + 1u) {
                 let i = seat * 4u;
-                if h_done[i] != 0u {
+                if h_done[i] != 0u || hand_bj(i) {
                     continue;
                 }
                 let valid = valid_actions_property(seat);
