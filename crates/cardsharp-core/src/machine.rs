@@ -484,8 +484,6 @@ impl<S: DealSource + Clone> RoundMachine<S> {
         RoundMachine {
             rules,
             cfg: RoundConfig {
-                // Only read by conditional settlement, which interactive
-                // play never enables; per-seat bankrolls live in `money`.
                 initial_bankroll: 0.0,
                 conditional_settlement: false,
             },

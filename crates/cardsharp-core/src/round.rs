@@ -288,10 +288,8 @@ impl PlayerRound {
 }
 
 pub struct RoundConfig {
-    /// Per-seat starting bankroll, used only as the conditional
-    /// settlement baseline; the `players` passed to `play_round` carry
-    /// their own bankrolls (sessions persist per-seat money across
-    /// rounds and never enable conditional settlement).
+    /// Starting bankroll applied by batch callers when constructing each seat.
+    /// `play_round` uses the balances of its supplied players.
     pub initial_bankroll: f64,
     /// Rao-Blackwellized settlement: record the exact expected net over
     /// the dealer's draw distribution instead of the realized net. The
@@ -412,7 +410,7 @@ pub fn play_round<S: DealSource, D: Decider>(
             && rules.supports_conditional_settlement()
             && shoe.draws_without_replacement()
         {
-            conditional_payout_net = conditional_round_net(&players, &dealer, shoe, rules, cfg);
+            conditional_payout_net = conditional_round_net(&players, &dealer, shoe, rules);
         }
         dealers_turn(&players, &mut dealer, shoe, rules, decider)?;
     }
@@ -470,7 +468,6 @@ fn conditional_round_net<S: DealSource>(
     dealer: &Hand,
     shoe: &S,
     rules: &Rules,
-    cfg: &RoundConfig,
 ) -> Option<f64> {
     let mut live = Vec::new();
     let mut fixed_payout = 0.0;
@@ -511,7 +508,7 @@ fn conditional_round_net<S: DealSource>(
     )?;
 
     let money_now: f64 = players.iter().map(|p| p.money).sum();
-    let bankrolls = cfg.initial_bankroll * players.len() as f64;
+    let bankrolls: f64 = players.iter().map(|p| p.initial_bankroll).sum();
     Some(money_now + fixed_payout + expected_payout - bankrolls)
 }
 

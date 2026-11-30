@@ -12,7 +12,7 @@ use cardsharp_core::round::{
     Decider, DecisionPhase, PlayerRound, RoundConfig, TableDecider, play_round,
 };
 use cardsharp_core::rules::{DoubleOn, Rules};
-use cardsharp_core::shoe::{DealSource, Shoe, ShoeOptions};
+use cardsharp_core::shoe::{CardStream, DealSource, Shoe, ShoeOptions};
 use cardsharp_core::strategy::{Action, StrategyTable, TABLE_BYTES, ValidActions};
 
 fn six_deck() -> Rules {
@@ -111,6 +111,42 @@ fn play_round_takes_a_downstream_decider() {
     assert_eq!(result.players[0].hands[0].len(), 2);
     assert!(result.dealer.len() >= 2);
     assert!(shoe.cards_remaining() < before);
+}
+
+#[test]
+fn conditional_settlement_uses_each_seats_starting_bankroll() {
+    use Rank::{Eight, Nine, Seven, Six, Ten, Two};
+
+    let rules = six_deck();
+    let cfg = RoundConfig {
+        initial_bankroll: 100.0,
+        conditional_settlement: true,
+    };
+    // The players stand on 19 and 17. A pat 18 gives one win and one
+    // loss. When the dealer starts at 16, drawing a two yields that
+    // same result and drawing a ten gives both players a win.
+    for (hole, draws, expected_nets, expected_conditional) in [
+        (Eight, [Two, Ten], [10.0, -10.0], 0.0),
+        (Six, [Two, Ten], [10.0, -10.0], 10.0),
+        (Six, [Ten, Two], [10.0, 10.0], 10.0),
+    ] {
+        let mut stream =
+            CardStream::new(vec![Ten, Ten, Ten, Nine, Seven, hole, draws[0], draws[1]]);
+        let result = play_round(
+            &mut stream,
+            &rules,
+            &cfg,
+            &mut AlwaysStand,
+            vec![PlayerRound::new(100.0), PlayerRound::new(300.0)],
+        )
+        .unwrap();
+
+        assert_eq!(
+            [result.players[0].net(), result.players[1].net()],
+            expected_nets
+        );
+        assert_eq!(result.conditional_net, Some(expected_conditional));
+    }
 }
 
 /// The batch runner and the strategy table are reachable too, so a
