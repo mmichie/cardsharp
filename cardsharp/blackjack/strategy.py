@@ -61,11 +61,10 @@ class BasicStrategy(Strategy):
     """Basic strategy using integer-indexed lookup tables for speed.
 
     Loads the CSV once into three 2D arrays (hard/soft/pair) indexed by
-    hand value and dealer upcard. All lookups are direct array access
-    with no string operations or dict lookups in the hot path.
+    hand value and dealer upcard.
 
-    The CSV is H17 (dealer hits soft 17). When S17 rules are detected,
-    three cells are patched at runtime.
+    The CSV is the H17 chart without doubling after a split. Rule-specific
+    tables are shared by Python play and the fast simulator's encoder.
     """
 
     # Action constants for array storage (avoids repeated enum construction).
@@ -83,12 +82,13 @@ class BasicStrategy(Strategy):
     _SURRENDER = Action.SURRENDER
 
     def __init__(self, strategy_file=None):
+        self._uses_builtin_chart = strategy_file is None
         if strategy_file is None:
             strategy_file = os.path.join(
                 os.path.dirname(__file__), "basic_strategy.csv"
             )
         self._build_tables(strategy_file)
-        self._s17_applied = False
+        self._rule_tables = {}
 
     def _build_tables(self, strategy_file):
         """Build integer-indexed lookup tables from CSV."""
@@ -142,44 +142,69 @@ class BasicStrategy(Strategy):
             return 8
         return bj - 2
 
-    def _lookup(self, hand, dealer_idx):
+    def _lookup(self, hand, dealer_idx, tables):
         """Look up raw action from the tables."""
+        hard, soft, pairs = tables
         if hand.can_split:
             bj = hand.cards[0].bj_value
             if bj == 11:  # Ace pair
-                return self.pair_table[9][dealer_idx]
+                return pairs[9][dealer_idx]
             if bj == 10:
-                return self.pair_table[8][dealer_idx]
-            return self.pair_table[bj - 2][dealer_idx]
+                return pairs[8][dealer_idx]
+            return pairs[bj - 2][dealer_idx]
 
         v = hand.value()
         if hand.is_soft and 13 <= v <= 21:
-            return self.soft_table[v - 13][dealer_idx]
+            return soft[v - 13][dealer_idx]
         if 4 <= v <= 21:
-            return self.hard_table[v - 4][dealer_idx]
+            return hard[v - 4][dealer_idx]
         return self._HIT
 
-    def _apply_s17_overrides(self):
-        """Patch the 4 cells that differ between H17 and S17."""
-        self.hard_table[11 - 4][9] = self._HIT       # Hard 11 vs A: D → H
-        self.hard_table[17 - 4][9] = self._STAND      # Hard 17 vs A: R → S
-        self.soft_table[18 - 13][0] = self._STAND     # Soft 18 vs 2: DS → S
-        self.pair_table[8 - 2][9] = self._SPLIT       # Pair 8 vs A: R → P
-        self._s17_applied = True
+    def _tables_for_rules(self, rules):
+        base = self.hard_table, self.soft_table, self.pair_table
+        if rules is None:
+            return base
+
+        s17 = not rules.dealer_hit_soft_17
+        # https://wizardofodds.com/games/blackjack/strategy/4-decks/
+        multi_deck_chart = self._uses_builtin_chart and 4 <= rules.num_decks <= 8
+        soft_19_stands = s17 and multi_deck_chart
+        das = (
+            multi_deck_chart
+            and rules.allow_double_down
+            and rules.allow_double_after_split
+            and rules.double_on == "any"
+        )
+        if not (s17 or das):
+            return base
+
+        key = s17, soft_19_stands, das
+        if key not in self._rule_tables:
+            hard, soft, pairs = ([row.copy() for row in table] for table in base)
+            if s17:
+                hard[11 - 4][9] = self._HIT     # 11 vs ace
+                hard[17 - 4][9] = self._STAND   # 17 vs ace
+                soft[18 - 13][0] = self._STAND  # A,7 vs 2
+                pairs[8 - 2][9] = self._SPLIT   # 8,8 vs ace
+            if soft_19_stands:
+                soft[19 - 13][4] = self._STAND  # A,8 vs 6
+            if das:
+                pairs[2 - 2][:2] = [self._SPLIT, self._SPLIT]  # 2,2 vs 2 or 3
+                pairs[3 - 2][:2] = [self._SPLIT, self._SPLIT]  # 3,3 vs 2 or 3
+                pairs[4 - 2][3:5] = [self._SPLIT, self._SPLIT]  # 4,4 vs 5 or 6
+                pairs[6 - 2][0] = self._SPLIT  # 6,6 vs 2
+            self._rule_tables[key] = hard, soft, pairs
+        return self._rule_tables[key]
 
     def decide_action(self, player, dealer_up_card: Card, game=None) -> Action:
-        if game is not None and not self._s17_applied:
-            if not game.rules.dealer_hit_soft_17:
-                self._apply_s17_overrides()
-            self._s17_applied = True
-
+        tables = self._tables_for_rules(game.rules if game is not None else None)
         hand = player.current_hand
         dealer_idx = self._dealer_index(dealer_up_card)
-        action = self._lookup(hand, dealer_idx)
+        action = self._lookup(hand, dealer_idx, tables)
 
-        return self._get_valid_action(player, action, dealer_idx)
+        return self._get_valid_action(player, action, dealer_idx, tables[0])
 
-    def _get_valid_action(self, player, action, dealer_idx=None):
+    def _get_valid_action(self, player, action, dealer_idx=None, hard_table=None):
         valid_actions = player.valid_actions
 
         if action == self._DOUBLE_STAND:
@@ -220,7 +245,9 @@ class BasicStrategy(Strategy):
             if dealer_idx is not None:
                 v = player.current_hand.value()
                 if 4 <= v <= 21:
-                    hard_action = self.hard_table[v - 4][dealer_idx]
+                    if hard_table is None:
+                        hard_table = self.hard_table
+                    hard_action = hard_table[v - 4][dealer_idx]
                     if hard_action in valid_actions:
                         return hard_action
             return Action.HIT if Action.HIT in valid_actions else Action.STAND
@@ -243,12 +270,8 @@ class BasicStrategy(Strategy):
 class SolverStrategy(BasicStrategy):
     """BasicStrategy variant whose tables are built from a solver result.
 
-    The CSV-backed BasicStrategy is rule-blind aside from a 3-cell H17->S17
-    patch; it cannot reflect rule-aware decisions like "split 8s vs A only
-    if surrender is unavailable" or "double 9 vs 2 only with DAS". The
-    solver produces an optimal-per-rules strategy table; this class wraps
-    that table in the same Strategy interface so the simulator plays the
-    rule-correct strategy without rebuilding decision logic.
+    The solver produces a strategy table for its rule set. This class wraps
+    that table in the same Strategy interface for play and simulation.
 
     Pass either a SolverResult or its .strategy dict.
 
@@ -277,10 +300,6 @@ class SolverStrategy(BasicStrategy):
         self.soft_table = [[self._HIT] * 10 for _ in range(9)]
         self.pair_table = [[self._HIT] * 10 for _ in range(10)]
         self._populate_from_dict(strategy_dict)
-        # Solver tables are already rule-aware; suppress the parent's
-        # runtime H17/S17 patching.
-        self._s17_applied = True
-
         # Optional composition-dependent first-decision table:
         # {(c1, c2, upcard): action} with c1 <= c2, Ace=1, all values 1-10.
         # Action codes are resolved to the same sentinels the total tables
@@ -295,6 +314,9 @@ class SolverStrategy(BasicStrategy):
                     f"{type(strategy_source).__name__}"
                 )
             self.cd_table = self._build_cd_table(ev_table)
+
+    def _tables_for_rules(self, rules):
+        return self.hard_table, self.soft_table, self.pair_table
 
     def _build_cd_table(self, ev_table):
         from cardsharp.blackjack.solver.engine import _action_code

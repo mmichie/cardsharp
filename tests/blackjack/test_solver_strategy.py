@@ -35,15 +35,11 @@ def test_solver_strategy_accepts_solver_result_or_dict():
 
 
 def test_solver_strategy_skips_csv_h17_patching():
-    """SolverStrategy must not run BasicStrategy's H17/S17 runtime patch.
-
-    The solver-derived table is already rule-correct; running the patch
-    would corrupt cells that the solver had no reason to set the same as
-    the CSV. The implementation marks _s17_applied=True at __init__.
-    """
-    sol = solve(_rules(dealer_hit_soft_17=False), mode="fast")
-    s = SolverStrategy(sol)
-    assert s._s17_applied is True
+    """SolverStrategy uses the authored cells for all table lookups."""
+    strategy = SolverStrategy({"Soft19": ["DS"] * 10})
+    s17 = _rules(dealer_hit_soft_17=False, allow_double_after_split=True)
+    _, soft, _ = strategy._tables_for_rules(s17)
+    assert soft[19 - 13][4] == strategy._DOUBLE_STAND
 
 
 def test_solver_strategy_h17_vs_s17_differs_for_known_cells():
@@ -60,9 +56,7 @@ def test_solver_strategy_h17_vs_s17_differs_for_known_cells():
 
 
 def test_compare_rules_das_vs_no_das_nonzero_with_solver_strategy():
-    """The whole point of SolverStrategy in compare_rules: DAS vs no-DAS
-    must produce a meaningful diff. With BasicStrategy (CSV) the diff is
-    trivially zero because the strategy doesn't branch on DAS."""
+    """DAS vs no-DAS must produce a meaningful diff with SolverStrategy."""
     pair = {
         "DAS": _rules(allow_double_after_split=True),
         "no-DAS": _rules(allow_double_after_split=False),
@@ -80,12 +74,8 @@ def test_compare_rules_das_vs_no_das_nonzero_with_solver_strategy():
 
 def test_compare_rules_solver_vs_basic_das_diff():
     """Solver strategy should produce a comparable or larger DAS effect
-    than BasicStrategy. BasicStrategy diverges on DAS too -- when DAS is
-    off and a split-then-doubleable hand comes up, the DOUBLE call falls
-    back to HIT in _get_valid_action -- but the resulting card sequence
-    divergence is incidental to the strategy table itself. Solver
-    strategy makes the difference principled by also adjusting which
-    pairs to split based on whether DAS is available."""
+    than BasicStrategy. Both strategies can change split decisions and
+    follow-up doubles when DAS is available."""
     pair_das = {
         "DAS": _rules(allow_double_after_split=True),
         "no-DAS": _rules(allow_double_after_split=False),

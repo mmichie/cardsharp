@@ -141,16 +141,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19347,
-   "draws": 3565,
+   "dealer_wins": 19413,
+   "draws": 3567,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5083679.47749993,
+   "net_M2": 5136535.937499986,
    "net_bet_C": 0.0,
-   "net_mean": -0.07425000000000029,
-   "net_sum": -2970.0,
-   "player_wins": 17943,
-   "total_bet_sum": 450150.0
+   "net_mean": -0.08124999999999999,
+   "net_sum": -3250.0,
+   "player_wins": 17989,
+   "total_bet_sum": 451910.0
   }
  },
  "batch-burn-2": {
@@ -179,16 +179,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19368,
-   "draws": 3467,
+   "dealer_wins": 19480,
+   "draws": 3469,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5132203.590000036,
+   "net_M2": 5181416.119375017,
    "net_bet_C": 0.0,
-   "net_mean": -0.06050000000000071,
-   "net_sum": -2420.0,
-   "player_wins": 18031,
-   "total_bet_sum": 451100.0
+   "net_mean": -0.08787500000000126,
+   "net_sum": -3515.0,
+   "player_wins": 18032,
+   "total_bet_sum": 452790.0
   }
  },
  "batch-charlie": {
@@ -217,16 +217,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 18993,
-   "draws": 3430,
+   "dealer_wins": 19045,
+   "draws": 3441,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5151389.599375003,
+   "net_M2": 5209455.989999946,
    "net_bet_C": 0.0,
-   "net_mean": 0.14012500000000047,
-   "net_sum": 5605.0,
-   "player_wins": 18432,
-   "total_bet_sum": 451950.0
+   "net_mean": 0.14949999999999936,
+   "net_sum": 5980.0,
+   "player_wins": 18504,
+   "total_bet_sum": 453890.0
   }
  },
  "batch-conditional-settlement": {
@@ -253,16 +253,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19370,
-   "draws": 3533,
+   "dealer_wins": 19430,
+   "draws": 3511,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 2794134.122096645,
+   "net_M2": 2809449.89363841,
    "net_bet_C": 0.0,
-   "net_mean": -0.06146675355549013,
-   "net_sum": -2458.670142219619,
-   "player_wins": 17981,
-   "total_bet_sum": 450820.0
+   "net_mean": -0.055946822493024954,
+   "net_sum": -2237.872899720996,
+   "player_wins": 18058,
+   "total_bet_sum": 452610.0
   }
  },
  "batch-counting-6d": {
@@ -279,9 +279,9 @@
    "shuffle_type": "perfect"
   },
   "report": {
-   "bet_M2": 59818923.99999991,
-   "bet_mean": 23.36999999999988,
-   "bet_sum": 934800.0,
+   "bet_M2": 59904547.74999992,
+   "bet_mean": 23.382499999999972,
+   "bet_sum": 935300.0,
    "cv_mu_y": null,
    "cv_n": 0,
    "cv_x_M2": 0.0,
@@ -289,16 +289,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19368,
-   "draws": 3416,
+   "dealer_wins": 19460,
+   "draws": 3413,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 104411146.48437439,
-   "net_bet_C": 4357053.749999977,
-   "net_mean": 0.6906249999999984,
-   "net_sum": 27625.0,
-   "player_wins": 18014,
-   "total_bet_sum": 1069720.0
+   "net_M2": 104445986.64000005,
+   "net_bet_C": 3987396.599999996,
+   "net_mean": 0.5779999999999983,
+   "net_sum": 23120.0,
+   "player_wins": 18027,
+   "total_bet_sum": 1072380.0
   }
  },
  "batch-counting-csm": {
@@ -317,9 +317,9 @@
    "shuffle_type": "perfect"
   },
   "report": {
-   "bet_M2": 92858422.30999984,
-   "bet_mean": 29.31849999999988,
-   "bet_sum": 1172740.0,
+   "bet_M2": 92888661.49750058,
+   "bet_mean": 29.324749999999987,
+   "bet_sum": 1172990.0,
    "cv_mu_y": null,
    "cv_n": 0,
    "cv_x_M2": 0.0,
@@ -327,16 +327,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19616,
-   "draws": 3403,
+   "dealer_wins": 19646,
+   "draws": 3405,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 162695305.3943748,
-   "net_bet_C": -105633.29750000243,
-   "net_mean": -0.15162499999999765,
-   "net_sum": -6065.0,
-   "player_wins": 17775,
-   "total_bet_sum": 1349720.0
+   "net_M2": 161871906.29750106,
+   "net_bet_C": -653665.977500007,
+   "net_mean": -0.17274999999999993,
+   "net_sum": -6910.0,
+   "player_wins": 17852,
+   "total_bet_sum": 1351130.0
   }
  },
  "batch-counting-riffle": {
@@ -353,9 +353,9 @@
    "shuffle_type": "riffle"
   },
   "report": {
-   "bet_M2": 57316760.937500104,
-   "bet_mean": 22.568749999999856,
-   "bet_sum": 902750.0,
+   "bet_M2": 57378446.93749972,
+   "bet_mean": 22.571249999999893,
+   "bet_sum": 902850.0,
    "cv_mu_y": null,
    "cv_n": 0,
    "cv_x_M2": 0.0,
@@ -363,16 +363,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19416,
+   "dealer_wins": 19471,
    "draws": 3384,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 98198229.43750027,
-   "net_bet_C": -2522814.687500005,
-   "net_mean": -0.40375000000000005,
-   "net_sum": -16150.0,
-   "player_wins": 18009,
-   "total_bet_sum": 1031740.0
+   "net_M2": 98516252.67749979,
+   "net_bet_C": -2593482.9875000026,
+   "net_mean": -0.4182500000000006,
+   "net_sum": -16730.0,
+   "player_wins": 18070,
+   "total_bet_sum": 1034380.0
   }
  },
  "batch-csm-6d": {
@@ -401,16 +401,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19301,
-   "draws": 3440,
+   "dealer_wins": 19360,
+   "draws": 3462,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5135568.077500027,
+   "net_M2": 5184704.524375009,
    "net_bet_C": 0.0,
-   "net_mean": -0.02825000000000018,
-   "net_sum": -1130.0,
-   "player_wins": 18104,
-   "total_bet_sum": 450540.0
+   "net_mean": -0.022624999999999874,
+   "net_sum": -905.0,
+   "player_wins": 18155,
+   "total_bet_sum": 452310.0
   }
  },
  "batch-early-surrender-2d": {
@@ -476,16 +476,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 290489,
-   "draws": 52930,
+   "dealer_wins": 291528,
+   "draws": 52986,
    "games_played": 600000,
    "n_rounds": 600000,
-   "net_M2": 76788483.10162462,
+   "net_M2": 77556352.0079587,
    "net_bet_C": 0.0,
-   "net_mean": -0.06942499999999975,
-   "net_sum": -41655.0,
-   "player_wins": 269699,
-   "total_bet_sum": 6764830.0
+   "net_mean": -0.07039166666666663,
+   "net_sum": -42235.0,
+   "player_wins": 270491,
+   "total_bet_sum": 6792740.0
   }
  },
  "batch-no-peek-insured": {
@@ -515,16 +515,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19304,
-   "draws": 3472,
+   "dealer_wins": 19354,
+   "draws": 3454,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5147795.597499949,
+   "net_M2": 5197739.000000011,
    "net_bet_C": 0.0,
-   "net_mean": 0.07975000000000006,
-   "net_sum": 3190.0,
-   "player_wins": 18131,
-   "total_bet_sum": 467765.0
+   "net_mean": 0.09499999999999989,
+   "net_sum": 3800.0,
+   "player_wins": 18221,
+   "total_bet_sum": 469660.0
   }
  },
  "batch-no-peek-no-obo-1d": {
@@ -595,16 +595,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19438,
-   "draws": 3557,
+   "dealer_wins": 19529,
+   "draws": 3562,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5132947.544375001,
+   "net_M2": 5197806.299374988,
    "net_bet_C": 0.0,
-   "net_mean": -0.10337500000000077,
-   "net_sum": -4135.0,
-   "player_wins": 17969,
-   "total_bet_sum": 451660.0
+   "net_mean": -0.11387499999999995,
+   "net_sum": -4555.0,
+   "player_wins": 18002,
+   "total_bet_sum": 453600.0
   }
  },
  "batch-riffle-3": {
@@ -631,16 +631,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19409,
-   "draws": 3530,
+   "dealer_wins": 19457,
+   "draws": 3542,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5052329.590000006,
+   "net_M2": 5097801.899374968,
    "net_bet_C": 0.0,
-   "net_mean": -0.0895000000000007,
-   "net_sum": -3580.0,
-   "player_wins": 17880,
-   "total_bet_sum": 449100.0
+   "net_mean": -0.08987499999999933,
+   "net_sum": -3595.0,
+   "player_wins": 17923,
+   "total_bet_sum": 450740.0
   }
  },
  "batch-riffle-default": {
@@ -667,16 +667,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19439,
-   "draws": 3544,
+   "dealer_wins": 19508,
+   "draws": 3546,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5106589.599374999,
+   "net_M2": 5160620.559999999,
    "net_bet_C": 0.0,
-   "net_mean": -0.1401249999999999,
-   "net_sum": -5605.0,
-   "player_wins": 17862,
-   "total_bet_sum": 450830.0
+   "net_mean": -0.14399999999999968,
+   "net_sum": -5760.0,
+   "player_wins": 17913,
+   "total_bet_sum": 452740.0
   }
  },
  "batch-strip": {
@@ -703,16 +703,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 19412,
-   "draws": 3454,
+   "dealer_wins": 19481,
+   "draws": 3446,
    "games_played": 40000,
    "n_rounds": 40000,
-   "net_M2": 5154346.234374992,
+   "net_M2": 5199442.6399999885,
    "net_bet_C": 0.0,
-   "net_mean": -0.07562499999999997,
-   "net_sum": -3025.0,
-   "player_wins": 18046,
-   "total_bet_sum": 451430.0
+   "net_mean": -0.07199999999999988,
+   "net_sum": -2880.0,
+   "player_wins": 18095,
+   "total_bet_sum": 453080.0
   }
  },
  "batch-three-players": {
@@ -739,16 +739,16 @@
    "cv_xy_C": 0.0,
    "cv_y_M2": 0.0,
    "cv_y_mean": 0.0,
-   "dealer_wins": 29390,
-   "draws": 5069,
+   "dealer_wins": 29492,
+   "draws": 5070,
    "games_played": 20000,
    "n_rounds": 20000,
-   "net_M2": 13323417.218750032,
+   "net_M2": 13509421.438749967,
    "net_bet_C": 0.0,
-   "net_mean": -0.05375000000000052,
-   "net_sum": -1075.0,
-   "player_wins": 26849,
-   "total_bet_sum": 675650.0
+   "net_mean": -0.051749999999999206,
+   "net_sum": -1035.0,
+   "player_wins": 26940,
+   "total_bet_sum": 678380.0
   }
  }
 }

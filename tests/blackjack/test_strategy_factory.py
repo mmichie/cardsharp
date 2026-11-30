@@ -69,7 +69,6 @@ def test_create_solver_strategy_with_rules():
     assert isinstance(s, SolverStrategy)
     # The solver-derived tables should be populated.
     assert s.hard_table[16 - 4][9] is not None  # Hard 16 vs A
-    assert s._s17_applied is True  # Solver tables don't need patching
 
 
 def test_create_strategy_unknown_name_raises():

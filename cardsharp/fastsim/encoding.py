@@ -33,20 +33,10 @@ _CELL_CODES = {
 
 
 def encode_strategy_table(strategy, rules=None) -> bytes:
-    """Flatten a BasicStrategy-shaped table for the Rust core.
-
-    If ``rules`` is provided and the game is S17, the strategy's S17
-    overrides are applied first, mirroring the lazy patch that
-    ``BasicStrategy.decide_action`` performs on its first call.
-    """
-    if rules is not None and not rules.dealer_hit_soft_17 and not strategy._s17_applied:
-        strategy._apply_s17_overrides()
-
+    """Flatten the strategy tables that apply to these rules for the Rust core."""
     out = bytearray()
-    for table, expected_rows in (
-        (strategy.hard_table, 18),
-        (strategy.soft_table, 9),
-        (strategy.pair_table, 10),
+    for table, expected_rows in zip(
+        strategy._tables_for_rules(rules), (18, 9, 10), strict=True
     ):
         if len(table) != expected_rows:
             raise ValueError(

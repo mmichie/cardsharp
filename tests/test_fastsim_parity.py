@@ -426,6 +426,33 @@ def test_eights_versus_ace_surrender_chain():
     assert rec[0].players[0].actions[0][0] == "split"
 
 
+@pytest.mark.parametrize(
+    "pair,upcard", [(2, 2), (2, 3), (3, 2), (3, 3), (4, 5), (4, 6), (6, 2)]
+)
+def test_basic_strategy_pairs_with_double_after_split(pair, upcard):
+    strategy = BasicStrategy()
+    codes = [pair, upcard, pair, 10] + [10] * 8
+    for das, expected in [(False, "hit"), (True, "split"), (False, "hit")]:
+        rules = make_rules(dealer_hit_soft_17=False, allow_double_after_split=das)
+        assert assert_streams_match(rules, strategy, codes, context=expected) >= 1
+        records = cardsharp_core.play_card_stream(
+            make_core_rules(rules), encode_strategy_table(strategy, rules), bytes(codes)
+        )
+        assert records[0].players[0].actions[0][0] == expected
+
+
+def test_basic_strategy_soft_19_versus_six_depends_on_soft_17_rule():
+    strategy = BasicStrategy()
+    codes = [1, 6, 8, 10, 2, 10, 10, 10]
+    for h17, expected in [(True, "double"), (False, "stand"), (True, "double")]:
+        rules = make_rules(dealer_hit_soft_17=h17)
+        assert assert_streams_match(rules, strategy, codes, context=expected) == 1
+        records = cardsharp_core.play_card_stream(
+            make_core_rules(rules), encode_strategy_table(strategy, rules), bytes(codes)
+        )
+        assert records[0].players[0].actions[0][0] == expected
+
+
 @pytest.mark.parametrize("resplit_aces,expected_hands", [(False, 2), (True, 3)])
 def test_split_aces_can_resplit_only_when_allowed(resplit_aces, expected_hands):
     rules = make_rules(allow_resplitting=True, resplit_aces=resplit_aces)

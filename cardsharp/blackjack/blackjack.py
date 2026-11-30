@@ -1192,12 +1192,9 @@ def main():
     parser.add_argument(
         "--solver_strategy",
         action="store_true",
-        help="Use the solver's optimal per-rules strategy instead of the "
-        "static basic_strategy.csv. The CSV is rule-blind aside from a "
-        "3-cell H17->S17 patch; the solver-derived strategy reflects the "
-        "actual rule set (DAS, surrender, peek, blackjack payout, deck "
-        "count). Required for --compare_rules to show a non-zero diff on "
-        "rule changes that only affect player decisions (DAS).",
+        help="Use the solver's strategy for the full rule set. Built-in "
+        "basic strategy uses a chart with adjustments for soft 17 and "
+        "doubling after a split.",
     )
     parser.add_argument(
         "--cd_strategy",
