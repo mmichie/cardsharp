@@ -1167,4 +1167,56 @@ mod verification {
         kani::cover!(player_case == 4 && dealer_case == 2 && gross_return == 25.0);
         kani::cover!(player_case == 5 && dealer_case == 2 && gross_return == 10.0);
     }
+
+    // From this crate: cargo kani --harness no_peek_obo_refund
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn no_peek_obo_refund() {
+        use Rank::{Ace, Eight, Five, Ten};
+
+        let allow_obo = kani::any();
+        let rules = Rules {
+            dealer_peek: false,
+            allow_obo,
+            allow_double_after_split: true,
+            ..Rules::default()
+        };
+        let doubled_hand = usize::from(kani::any::<bool>());
+        let busts = [kani::any::<bool>(), kani::any::<bool>()];
+        let mut left = hand_with_cards(&[Eight, Eight, if busts[0] { Ten } else { Five }]);
+        let mut right = hand_with_cards(&[Eight, Eight, if busts[1] { Ten } else { Five }]);
+        left.mark_split();
+        right.mark_split();
+        let (left_bet, right_bet) = if doubled_hand == 0 {
+            (20.0, 10.0)
+        } else {
+            (10.0, 20.0)
+        };
+        // One initial stake plus two additional stakes have already been debited.
+        let seat = PlayerRound {
+            money: 70.0,
+            initial_bets: 10.0,
+            total_bets: 30.0,
+            hands: vec![left, right],
+            bets: vec![left_bet, right_bet],
+            original_bets: vec![10.0, 10.0],
+            hand_done: vec![true, true],
+            ..PlayerRound::new(100.0)
+        };
+        let dealer = hand_with_cards(&[Ace, Ten]);
+        let mut players = [seat];
+        calculate_winner(&mut players, &dealer, &rules);
+        handle_payouts(&mut players, &dealer, &rules);
+        let seat = &players[0];
+        assert_eq!(seat.winners.as_slice(), &[Winner::Dealer, Winner::Dealer]);
+        assert_eq!(seat.money - 70.0, if allow_obo { 20.0 } else { 0.0 });
+        assert_eq!(seat.net(), if allow_obo { -10.0 } else { -30.0 });
+
+        kani::cover!(allow_obo && doubled_hand == 0 && busts == [true, false]);
+        kani::cover!(allow_obo && doubled_hand == 1 && busts == [false, true]);
+        kani::cover!(allow_obo && busts == [true, true]);
+        kani::cover!(allow_obo && busts == [false, false]);
+        kani::cover!(!allow_obo && doubled_hand == 0);
+        kani::cover!(!allow_obo && doubled_hand == 1);
+    }
 }
