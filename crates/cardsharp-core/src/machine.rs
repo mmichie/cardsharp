@@ -997,22 +997,118 @@ mod tests {
     }
 
     #[test]
-    fn a_double_down_bust_does_not_end_the_next_hands_hit() {
-        let mut t = RoundMachine::new(
-            Rules {
-                allow_double_after_split: true,
-                ..Default::default()
-            },
-            stream(&[8, 9, 8, 8, 9, 3, 10, 2]),
-            vec![100.0],
+    fn split_round_replay_matches_direct_play_after_a_rejected_action() {
+        struct Script<'a>(std::slice::Iter<'a, (usize, Action)>);
+
+        impl Decider for Script<'_> {
+            fn bet(&mut self, _: usize, _: &Rules, _: f64) -> f64 {
+                10.0
+            }
+
+            fn wants_insurance(&mut self, _: usize, _: &[PlayerRound], _: Rank) -> bool {
+                panic!("the dealer shows a nine")
+            }
+
+            fn decide(
+                &mut self,
+                seat: usize,
+                hand_index: usize,
+                phase: DecisionPhase,
+                _: &[PlayerRound],
+                _: Rank,
+                valid: &ValidActions,
+            ) -> Action {
+                let &(expected_hand, action) = self.0.next().expect("unexpected play decision");
+                assert_eq!(seat, 0);
+                assert_eq!(hand_index, expected_hand);
+                assert!(matches!(phase, DecisionPhase::Play));
+                assert!(valid.contains(action));
+                action
+            }
+        }
+
+        let rules = Rules {
+            allow_double_after_split: true,
+            ..Default::default()
+        };
+        // The dealer stands on 17. The first split hand doubles and busts
+        // on a ten. The second hits twice to 20. Leave a second round in
+        // the stream to check the committed position after settlement.
+        let cards = [
+            8, 9, 8, 8, 9, 3, 10, 2, 7, /* next round */ 2, 5, 9, 10, 7,
+        ];
+        let actions = [
+            (0, Action::Split),
+            (0, Action::Double),
+            (1, Action::Hit),
+            (1, Action::Hit),
+            (1, Action::Stand),
+        ];
+        let source = stream(&cards);
+        let mut direct_source = source.clone();
+        let mut table = RoundMachine::new(rules.clone(), source, vec![100.0]);
+        let mut script = Script(actions.iter());
+        let direct = play_round(
+            &mut direct_source,
+            &rules,
+            &table.cfg,
+            &mut script,
+            vec![PlayerRound::new(100.0)],
+        )
+        .unwrap();
+        assert!(script.0.next().is_none());
+        let consumed = cards.len() - direct_source.cards_remaining();
+        let direct = make_record(direct, consumed as u32);
+
+        let mut step = table.step(Answer::Bets(vec![10.0])).unwrap();
+        for (index, &(hand_index, action)) in actions.iter().enumerate() {
+            let decision = ask(&step);
+            assert_eq!(decision.hand_index, hand_index);
+            assert!(decision.valid.contains(action));
+            assert_eq!(table.money(), &[100.0]);
+            assert_eq!(table.source.cards_remaining(), cards.len());
+            if index == 2 {
+                let pending = table.pending();
+                assert_eq!(
+                    table.step(Answer::Action(Action::Split)).unwrap_err(),
+                    StepError::IllegalAction(Action::Split)
+                );
+                assert_eq!(table.pending(), pending);
+                assert_eq!(
+                    table.round.as_ref().unwrap().log,
+                    [Reply::Act(Action::Split), Reply::Act(Action::Double)]
+                );
+            }
+            if index == 3 {
+                assert_eq!(decision.players[0].hands[1], [8, 3, 2]);
+            }
+            step = table.step(Answer::Action(action)).unwrap();
+        }
+
+        let replay = &finished(&step).record;
+        assert_eq!(replay.dealer_cards, direct.dealer_cards);
+        assert_eq!(replay.cards_consumed, direct.cards_consumed);
+        assert_eq!(replay.cards_consumed, 9);
+        let (actual, expected) = (&replay.players[0], &direct.players[0]);
+        assert_eq!(actual.hands, expected.hands);
+        assert_eq!(actual.actions, expected.actions);
+        assert_eq!(actual.winners, expected.winners);
+        assert_eq!(actual.original_bets, expected.original_bets);
+        assert_eq!(actual.bets, expected.bets);
+        assert_eq!(actual.total_bet, expected.total_bet);
+        assert_eq!(actual.total_bet, 30.0);
+        assert_eq!(actual.net, expected.net);
+        assert_eq!(actual.money, expected.money);
+        assert_eq!(table.money(), &[90.0]);
+        assert_eq!(
+            table.source.cards_remaining(),
+            direct_source.cards_remaining()
         );
-        t.step(Answer::Bets(vec![10.0])).unwrap();
-        t.step(Answer::Action(Action::Split)).unwrap();
-        t.step(Answer::Action(Action::Double)).unwrap();
-        let step = t.step(Answer::Action(Action::Hit)).unwrap();
-        assert_eq!(ask(&step).hand_index, 1);
-        assert_eq!(ask(&step).players[0].hands[1], vec![8, 3, 2]);
-        assert!(ask(&step).valid.hit);
+        assert!(!table.round_active());
+
+        let next = table.step(Answer::Bets(vec![10.0])).unwrap();
+        assert_eq!(ask(&next).dealer_up, Rank::Five);
+        assert_eq!(ask(&next).players[0].hands, vec![vec![2, 9]]);
     }
 
     #[test]
