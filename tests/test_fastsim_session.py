@@ -274,6 +274,53 @@ def test_session_insurance_flow_pays_and_charges():
     session2.close()
 
 
+@pytest.mark.parametrize(
+    "bankroll, max_splits, third_split_allowed",
+    [
+        pytest.param(40.0, 2, False, id="table-limit"),
+        pytest.param(30.0, 3, False, id="bankroll-limit"),
+        pytest.param(40.0, 3, True, id="both-allow"),
+    ],
+)
+def test_session_resplit_aces_requires_room_and_funds(
+    bankroll, max_splits, third_split_allowed
+):
+    rules = make_rules(
+        allow_resplitting=True,
+        resplit_aces=True,
+        hit_split_aces=False,
+        max_splits=max_splits,
+    )
+    # Each split leaves another pair of aces in the first hand.
+    cards = [1, 9, 1, 8, 1, 10, 1, 13]
+    session = open_session(rules, bankroll=bankroll, cards=cards)
+    try:
+        step = session.begin_round([10.0])
+        assert "split" in step.valid_actions
+        step = session.apply("split")
+        assert (step.phase, step.hand_index) == ("decision", 0)
+        assert step.players[0].hands == [[1, 1], [1, 10]]
+        assert set(step.valid_actions) == {"split", "stand"}
+        step = session.apply("split")
+
+        if third_split_allowed:
+            assert (step.phase, step.hand_index) == ("decision", 0)
+            assert set(step.valid_actions) == {"split", "stand"}
+            step = session.apply("stand")
+
+        assert step.phase == "round_over"
+        assert step.result.cards_consumed == len(cards)
+        assert step.result.dealer_cards == [9, 8]
+        player = step.result.players[0]
+        assert player.hands == [[1, 1], [1, 10], [1, 13]]
+        assert player.total_bet == 30.0
+        assert player.winners == ["dealer", "player", "player"]
+        assert player.net == 10.0
+        assert session.money == [bankroll + 10.0]
+    finally:
+        session.close()
+
+
 def test_session_early_surrender_flow():
     rules = make_rules(allow_early_surrender=True, dealer_peek=False)
     # Player 10,6 vs dealer 10: early surrender forfeits half before peek.
