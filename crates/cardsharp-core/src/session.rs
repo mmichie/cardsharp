@@ -122,8 +122,8 @@ fn to_session_step(step: Step) -> SessionStep {
 /// `begin_round(bets)` starts a round on the persistent shoe and runs the
 /// engine to its first question; `apply(action)` answers and runs to the
 /// next. Each call returns a `SessionStep` whose `phase` is one of
-/// `"insurance"` (answers: insure / decline), `"early_surrender"` (the
-/// engine acts on surrender, anything else declines), `"decision"`
+/// `"insurance"` (answers: insure / decline), `"early_surrender"`
+/// (answers: surrender / stand to decline), `"decision"`
 /// (answers: the step's valid_actions), or `"round_over"` (carrying the
 /// full `RoundRecord`). Per-seat bankrolls persist across rounds and gate
 /// bets.

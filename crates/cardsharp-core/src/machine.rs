@@ -336,15 +336,21 @@ impl Decider for ReplayDecider<'_> {
         dealer_up: Rank,
         valid: &ValidActions,
     ) -> Action {
-        let kind = match phase {
-            DecisionPhase::EarlySurrender => AskKind::EarlySurrender,
-            DecisionPhase::Play => AskKind::Play,
+        let (kind, valid) = match phase {
+            DecisionPhase::EarlySurrender => (
+                AskKind::EarlySurrender,
+                ValidActions {
+                    surrender: valid.surrender,
+                    ..ValidActions::stand_only()
+                },
+            ),
+            DecisionPhase::Play => (AskKind::Play, *valid),
         };
         let reply = self.replay_or_record(|| Ask {
             kind,
             seat,
             hand_index,
-            valid: *valid,
+            valid,
             players: snapshot_players(players),
             dealer_up,
         });

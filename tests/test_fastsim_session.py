@@ -377,6 +377,33 @@ def test_session_early_surrender_flow():
     session.close()
 
 
+def test_session_early_surrender_only_accepts_surrender_or_stand():
+    rules = make_rules(allow_early_surrender=True)
+    session = open_session(rules, bankroll=100.0, cards=[8, 9, 8, 9, 10, 5])
+    try:
+        step = session.begin_round([10.0])
+        assert step.phase == "early_surrender"
+        for action in ("split", "double", "hit"):
+            with pytest.raises(ValueError, match="not legal here"):
+                session.apply(action)
+        assert set(step.valid_actions) == {"stand", "surrender"}
+
+        step = session.apply("stand")
+        assert step.phase == "decision"
+        assert step.players[0].hands == [[8, 8]]
+        assert "split" in step.valid_actions
+        step = session.apply("split")
+        assert step.players[0].hands == [[8, 10], [8, 5]]
+        step = session.apply("stand")
+        assert (step.phase, step.hand_index) == ("decision", 1)
+        step = session.apply("stand")
+        assert step.phase == "round_over"
+        assert step.result.cards_consumed == 6
+        assert session.money == [90.0]
+    finally:
+        session.close()
+
+
 @pytest.mark.parametrize(
     "allow_early_surrender, insurance_choice, expected_money",
     [
