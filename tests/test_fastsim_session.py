@@ -368,6 +368,42 @@ def test_session_stream_exhaustion_raises():
     session.close()
 
 
+def test_session_can_retry_after_a_split_exhausts_the_card_stream():
+    rules = make_rules(dealer_peek=False)
+    # Eights against dealer A,8, with only one of the two split draws available.
+    session = open_session(rules, bankroll=25.0, cards=[8, 1, 8, 8, 3])
+    try:
+        step = session.begin_round([10.0])
+        assert step.phase == "insurance"
+        step = session.apply("insure")
+        assert step.phase == "decision"
+        assert step.players[0].insurance == 5.0
+        assert step.players[0].money == 10.0
+        assert "split" in step.valid_actions
+        with pytest.raises(RuntimeError, match="card stream exhausted mid-round"):
+            session.apply("split")
+
+        assert session.money == [25.0]
+        assert not session.round_active
+
+        step = session.begin_round([10.0])
+        assert step.phase == "insurance"
+        assert step.players[0].hands == [[8, 8]]
+        assert step.dealer_cards == [1]
+        step = session.apply("decline")
+        assert step.phase == "decision"
+        assert step.players[0].insurance == 0.0
+        step = session.apply("stand")
+        assert step.phase == "round_over"
+        assert step.result.dealer_cards == [1, 8]
+        assert step.result.cards_consumed == 4
+        assert step.result.players[0].winners == ["dealer"]
+        assert step.result.players[0].net == -10.0
+        assert session.money == [15.0]
+    finally:
+        session.close()
+
+
 def test_session_drop_mid_round_does_not_hang():
     """Dropping a session with a decision pending must unwind the worker
     (the decider goes inert and the round stands itself out)."""
