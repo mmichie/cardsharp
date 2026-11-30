@@ -374,16 +374,7 @@ pub fn play_round<S: DealSource, D: Decider>(
     // reference's decide_insurance never folds in this round's cards).
     // Each seat is asked individually; the batch decider answers the
     // same for every seat, preserving the old single-question semantics.
-    if dealer_up == Rank::Ace && rules.allow_insurance {
-        for seat in 0..players.len() {
-            let insurance_bet = players[seat].bets[0] / 2.0;
-            if players[seat].can_afford(insurance_bet)
-                && decider.wants_insurance(seat, &players, dealer_up)
-            {
-                players[seat].buy_insurance(insurance_bet);
-            }
-        }
-    }
+    offer_insurance(&mut players, dealer_up, rules, decider);
 
     if rules.allow_early_surrender {
         early_surrender_phase(&mut players, dealer_up, rules, decider);
@@ -445,6 +436,24 @@ pub fn play_round<S: DealSource, D: Decider>(
         conditional_net,
         first_cards,
     })
+}
+
+fn offer_insurance<D: Decider>(
+    players: &mut [PlayerRound],
+    dealer_up: Rank,
+    rules: &Rules,
+    decider: &mut D,
+) {
+    if dealer_up == Rank::Ace && rules.allow_insurance {
+        for seat in 0..players.len() {
+            let insurance_bet = players[seat].bets[0] / 2.0;
+            if players[seat].can_afford(insurance_bet)
+                && decider.wants_insurance(seat, players, dealer_up)
+            {
+                players[seat].buy_insurance(insurance_bet);
+            }
+        }
+    }
 }
 
 /// The Rao-Blackwellized round net: the players' current money (stakes
@@ -879,5 +888,149 @@ fn handle_payouts(players: &mut [PlayerRound], dealer: &Hand, rules: &Rules) {
                 player.money += refund;
             }
         }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+    use crate::shoe::CardStream;
+
+    struct InsuranceReply {
+        take: bool,
+        asked: bool,
+    }
+
+    impl Decider for InsuranceReply {
+        fn bet(&mut self, _: usize, _: &Rules, _: f64) -> f64 {
+            unreachable!("the opening wager is already posted")
+        }
+
+        fn wants_insurance(&mut self, _: usize, _: &[PlayerRound], _: Rank) -> bool {
+            assert!(
+                !self.asked,
+                "a seat should receive only one insurance offer"
+            );
+            self.asked = true;
+            self.take
+        }
+
+        fn decide(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: DecisionPhase,
+            _: &[PlayerRound],
+            _: Rank,
+            _: &ValidActions,
+        ) -> Action {
+            unreachable!("the harness selects the play action")
+        }
+    }
+
+    fn seat_with_wager() -> (PlayerRound, f64, f64) {
+        let balance = f64::from_bits(kani::any());
+        let stake = f64::from_bits(kani::any());
+        kani::assume(balance.is_finite() && balance >= 0.0);
+        kani::assume(stake.is_finite() && stake > 0.0);
+
+        // Model a seat after it has posted the opening wager.
+        let mut seat = PlayerRound::new(balance);
+        seat.bets.push(stake);
+        seat.original_bets.push(stake);
+        (seat, balance, stake)
+    }
+
+    fn symbolic_rank() -> Rank {
+        let code = kani::any::<u8>();
+        kani::assume((1..=13).contains(&code));
+        Rank::from_code(code).unwrap()
+    }
+
+    // From this crate: cargo kani --harness affordability
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn double_and_split_affordability() {
+        let (mut seat, balance, stake) = seat_with_wager();
+        let first = symbolic_rank();
+        let second = symbolic_rank();
+        seat.hands[0].add(first);
+        seat.hands[0].add(second);
+        let rules = Rules {
+            allow_double_down: kani::any(),
+            allow_split: kani::any(),
+            ..Rules::default()
+        };
+        let valid = valid_actions_state(&seat, 0, &rules);
+        assert_eq!(valid.double, rules.allow_double_down && balance >= stake);
+        assert_eq!(
+            valid.split,
+            rules.allow_split && first == second && balance >= stake
+        );
+
+        let action = if kani::any() {
+            Action::Double
+        } else {
+            Action::Split
+        };
+        kani::cover!(balance == stake && valid.double && action == Action::Double);
+        kani::cover!(balance == stake && valid.split && action == Action::Split);
+        kani::cover!(balance < stake && !valid.double && !valid.split);
+
+        if valid.contains(action) {
+            let mut cards = CardStream::new(vec![Rank::Two, Rank::Three]);
+            let mut decider = InsuranceReply {
+                take: false,
+                asked: false,
+            };
+            assert!(player_action(&mut seat, 0, action, &mut cards, &rules, &mut decider).is_ok());
+            assert_eq!(seat.money, balance - stake);
+            assert!(seat.money.is_finite() && seat.money >= 0.0);
+            if balance == stake {
+                assert_eq!(seat.money, 0.0);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn insurance_then_play_affordability() {
+        let (mut seat, balance, stake) = seat_with_wager();
+        // A pair makes both follow-up actions legal whenever funds permit.
+        seat.hands[0].add(Rank::Eight);
+        seat.hands[0].add(Rank::Eight);
+        let mut players = [seat];
+        let rules = Rules {
+            allow_insurance: kani::any(),
+            ..Rules::default()
+        };
+        let dealer_up = symbolic_rank();
+        let take = kani::any();
+        let mut decider = InsuranceReply { take, asked: false };
+
+        offer_insurance(&mut players, dealer_up, &rules, &mut decider);
+
+        let cost = stake / 2.0;
+        let offered = rules.allow_insurance && dealer_up == Rank::Ace && balance >= cost;
+        let bought = offered && take;
+        let remaining = if bought { balance - cost } else { balance };
+        let seat = &players[0];
+        assert_eq!(decider.asked, offered);
+        assert_eq!(seat.insurance, if bought { cost } else { 0.0 });
+        assert_eq!(seat.money, remaining);
+        assert!(seat.money.is_finite() && seat.money >= 0.0);
+        if bought && balance == cost {
+            assert_eq!(seat.money, 0.0);
+        }
+
+        let valid = valid_actions_state(seat, 0, &rules);
+        assert_eq!(valid.double, remaining >= stake);
+        assert_eq!(valid.split, remaining >= stake);
+        kani::cover!(bought && cost > 0.0 && balance == cost);
+        kani::cover!(
+            rules.allow_insurance && dealer_up == Rank::Ace && balance < cost && !decider.asked
+        );
+        kani::cover!(offered && !take);
+        kani::cover!(bought && balance >= stake && !valid.double && !valid.split);
     }
 }
