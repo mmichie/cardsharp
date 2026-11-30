@@ -384,16 +384,36 @@ def test_conditional_settlement_is_unbiased_and_reduces_variance():
 
 
 def test_conditional_settlement_requires_peek_and_non_csm():
-    table = encode_strategy_table(BasicStrategy(), make_rules())
+    rules = make_rules()
+    table = encode_strategy_table(BasicStrategy(), rules)
+    supported = make_core_rules(rules)
     for bad in (make_rules(dealer_peek=False), make_rules(use_csm=True)):
+        unsupported = make_core_rules(bad)
         with pytest.raises(ValueError, match="conditional_settlement"):
             cardsharp_core.simulate_batch(
-                make_core_rules(bad),
-                table,
-                100,
-                seed=1,
-                conditional_settlement=True,
+                unsupported, table, 100, seed=1, conditional_settlement=True
             )
+        for left, right in ((unsupported, supported), (supported, unsupported)):
+            with pytest.raises(ValueError, match="conditional_settlement"):
+                cardsharp_core.simulate_paired(
+                    left, table, right, table, 100, seed=1, conditional_settlement=True
+                )
+        with pytest.raises(ValueError, match="conditional_settlement"):
+            cardsharp_core.play_card_stream(
+                unsupported, table, bytes([10, 9, 10, 8]), conditional_settlement=True
+            )
+
+
+def test_no_peek_dealer_natural_still_beats_drawn_21():
+    rules = make_rules(dealer_peek=False, allow_surrender=False)
+    table = encode_strategy_table(BasicStrategy(), rules)
+    (record,) = cardsharp_core.play_card_stream(
+        make_core_rules(rules), table, bytes([10, 10, 6, 1, 5, 2]), max_rounds=1
+    )
+    assert record.players[0].hands == [[10, 6, 5]]
+    assert record.players[0].winners == ["dealer"]
+    assert record.players[0].net == -10.0
+    assert record.conditional_net is None
 
 
 def test_conditional_net_matches_hand_computation():

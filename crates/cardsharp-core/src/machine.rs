@@ -382,6 +382,9 @@ impl<S: DealSource> DealSource for Tally<S> {
     fn remaining_rank_counts(&self) -> [u32; 13] {
         self.inner.remaining_rank_counts()
     }
+    fn draws_without_replacement(&self) -> bool {
+        self.inner.draws_without_replacement()
+    }
 }
 
 /// A table's card source: a seeded shoe for real play, or an injected
@@ -448,6 +451,12 @@ impl DealSource for Source {
         match self {
             Source::Shoe(s) => s.remaining_rank_counts(),
             Source::Stream(s) => s.remaining_rank_counts(),
+        }
+    }
+    fn draws_without_replacement(&self) -> bool {
+        match self {
+            Source::Shoe(s) => s.draws_without_replacement(),
+            Source::Stream(s) => s.draws_without_replacement(),
         }
     }
 }
@@ -1248,6 +1257,56 @@ mod tests {
         );
         assert_eq!(estimated.dealer.ranks(), actual.dealer.ranks());
         assert_eq!(actual.players[0].net(), 10.0);
+        assert_eq!(estimated.conditional_net, Some(actual.players[0].net()));
+    }
+
+    #[test]
+    fn conditional_settlement_uses_realized_net_without_peek() {
+        let rules = Rules {
+            dealer_peek: false,
+            ..Rules::default()
+        };
+        let cfg = RoundConfig {
+            initial_bankroll: 100.0,
+            conditional_settlement: true,
+        };
+        // The player hits to 21, but the dealer has a natural. Leave an
+        // extra card so an empty shoe cannot trigger the fallback.
+        let mut source = stream(&[10, 10, 6, 1, 5, 2]);
+        let mut decider = ReplayDecider::new(
+            &[10.0],
+            &[Reply::Act(Action::Hit), Reply::Act(Action::Stand)],
+        );
+        let result = play_round(
+            &mut source,
+            &rules,
+            &cfg,
+            &mut decider,
+            vec![PlayerRound::new(100.0)],
+        )
+        .unwrap();
+        assert_eq!(result.players[0].hands[0].value(), 21);
+        assert_eq!(result.players[0].net(), -10.0);
+        assert_eq!(result.conditional_net, Some(-10.0));
+    }
+
+    #[test]
+    fn conditional_settlement_checks_the_actual_shoe_mode() {
+        // Rust callers can provide a source configured independently of Rules.
+        let rules = Rules {
+            dealer_peek: true,
+            allow_insurance: false,
+            ..Rules::default()
+        };
+        let mut options = ShoeOptions::classic(1, 0.75, 0);
+        options.use_csm = true;
+        let mut shoe = Shoe::new(options, Xoshiro256PlusPlus::seed_from_u64(0));
+        let mut plain_shoe = shoe.clone();
+        let actual = stand_round(&mut plain_shoe, &rules, false).unwrap();
+        let estimated = stand_round(&mut shoe, &rules, true).unwrap();
+        assert!(actual.dealer.len() > 2);
+        assert_eq!(actual.players[0].net(), 10.0);
+        assert_eq!(estimated.dealer.ranks(), actual.dealer.ranks());
         assert_eq!(estimated.conditional_net, Some(actual.players[0].net()));
     }
 

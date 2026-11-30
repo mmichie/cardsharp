@@ -295,7 +295,8 @@ pub struct RoundConfig {
     pub initial_bankroll: f64,
     /// Rao-Blackwellized settlement: record the exact expected net over
     /// the dealer's draw distribution instead of the realized net. The
-    /// dealer still draws physically. See settle.rs for scope.
+    /// dealer still draws physically. With unsupported rules or a source
+    /// that recycles cards before exhaustion, record the realized net.
     pub conditional_settlement: bool,
 }
 
@@ -303,8 +304,7 @@ pub struct RoundResult {
     pub players: Vec<PlayerRound>,
     pub dealer: Hand,
     /// The Rao-Blackwellized round net, when conditional settlement is
-    /// on. Equals the realized net exactly when no hand's outcome
-    /// depended on the dealer's draws.
+    /// on, or the realized net when a conditional estimate is unavailable.
     pub conditional_net: Option<f64>,
     /// Each player's first two cards as dealt, before any split or hit
     /// reshapes the hands. With the dealer upcard this is the round's
@@ -408,7 +408,10 @@ pub fn play_round<S: DealSource, D: Decider>(
     let mut conditional_payout_net: Option<f64> = None;
     if !round_over {
         players_turn(&mut players, dealer_up, shoe, rules, decider)?;
-        if cfg.conditional_settlement {
+        if cfg.conditional_settlement
+            && rules.supports_conditional_settlement()
+            && shoe.draws_without_replacement()
+        {
             conditional_payout_net = conditional_round_net(&players, &dealer, shoe, rules, cfg);
         }
         dealers_turn(&players, &mut dealer, shoe, rules, decider)?;
@@ -421,8 +424,8 @@ pub fn play_round<S: DealSource, D: Decider>(
 
     shoe.end_round();
 
-    // Use the realized net if settlement was already fixed or if the
-    // remaining shoe couldn't model every possible dealer draw order.
+    // Use the realized net when the conditional distribution is unavailable
+    // or when no unsettled payout depends on the dealer's draws.
     let conditional_net = if cfg.conditional_settlement {
         let realized: f64 = players.iter().map(|p| p.net()).sum();
         Some(conditional_payout_net.unwrap_or(realized))

@@ -43,6 +43,11 @@ pub trait DealSource {
     /// order. Conditional settlement draws the dealer's outcome
     /// distribution from this.
     fn remaining_rank_counts(&self) -> [u32; 13];
+    /// Whether cards stay out of the shoe until it is exhausted. Sources
+    /// that recycle cards earlier must override this for conditional settlement.
+    fn draws_without_replacement(&self) -> bool {
+        true
+    }
 }
 
 /// Shuffle procedure, mirroring `Shoe.shuffle_type`.
@@ -434,6 +439,10 @@ impl DealSource for Shoe {
         } else {
             self.total_cards.saturating_sub(self.next)
         }
+    }
+
+    fn draws_without_replacement(&self) -> bool {
+        !self.options.use_csm
     }
 
     fn remaining_rank_counts(&self) -> [u32; 13] {

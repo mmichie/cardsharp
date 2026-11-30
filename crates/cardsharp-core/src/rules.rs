@@ -359,6 +359,10 @@ impl Rules {
 }
 
 impl Rules {
+    pub(crate) fn supports_conditional_settlement(&self) -> bool {
+        self.dealer_peek && !self.use_csm
+    }
+
     /// The two constraints the constructor has always enforced.
     pub fn validate(&self) -> Result<(), InvalidRules> {
         if self.num_decks < 1 {

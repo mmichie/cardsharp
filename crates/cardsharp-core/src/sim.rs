@@ -38,6 +38,20 @@ fn parse_stream(cards: &[u8]) -> PyResult<Vec<Rank>> {
         .collect()
 }
 
+#[cfg(feature = "python")]
+fn validate_conditional_settlement(enabled: bool, variants: &[&Rules]) -> PyResult<()> {
+    if enabled
+        && variants
+            .iter()
+            .any(|rules| !rules.supports_conditional_settlement())
+    {
+        return Err(PyValueError::new_err(
+            "conditional_settlement requires dealer_peek=true and a non-CSM shoe",
+        ));
+    }
+    Ok(())
+}
+
 /// Rounds per shard. Each shard runs against its own freshly shuffled
 /// shoe with a seed derived deterministically from the master seed, so a
 /// batch's result is a pure function of (seed, n_rounds, config) -- the
@@ -217,12 +231,7 @@ pub fn simulate_batch<'py>(
              player's first two cards plus the dealer upcard",
         ));
     }
-    if conditional_settlement && (!rules.dealer_peek || rules.use_csm) {
-        return Err(PyValueError::new_err(
-            "conditional_settlement requires dealer_peek=true and a non-CSM shoe \
-             (see settle.rs scope notes)",
-        ));
-    }
+    validate_conditional_settlement(conditional_settlement, &[&rules])?;
     let table = parse_table(table)?;
     let rules: Rules = rules.clone();
     let counting: Option<CountingConfig> = counting.map(|c| c.clone());
@@ -381,6 +390,7 @@ pub struct RoundRecord {
 /// Play rounds from a fixed injected card sequence (no shuffling, ever)
 /// and return a full record of every completed round. Stops cleanly when
 /// the stream cannot finish another round; the partial round is discarded.
+/// Conditional settlement requires dealer peek and a ruleset with CSM disabled.
 ///
 /// The parity suite feeds the same sequence to the Python engine via a
 /// pre-loaded `Shoe` and asserts the records match.
@@ -402,6 +412,7 @@ pub fn play_card_stream(
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
     }
+    validate_conditional_settlement(conditional_settlement, &[&rules])?;
     let table = parse_table(table)?;
     let rules: Rules = rules.clone();
     let cfg = RoundConfig {
@@ -653,16 +664,9 @@ pub fn simulate_paired<'py>(
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
     }
+    validate_conditional_settlement(conditional_settlement, &[&rules_a, &rules_b])?;
     let rules_a: Rules = rules_a.clone();
     let rules_b: Rules = rules_b.clone();
-    if conditional_settlement
-        && (!rules_a.dealer_peek || !rules_b.dealer_peek || rules_a.use_csm || rules_b.use_csm)
-    {
-        return Err(PyValueError::new_err(
-            "conditional_settlement requires dealer_peek=true and non-CSM shoes \
-             for both variants",
-        ));
-    }
     let table_a = parse_table(table_a)?;
     let table_b = parse_table(table_b)?;
     let batch = BatchCfg {
