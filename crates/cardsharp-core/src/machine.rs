@@ -809,6 +809,71 @@ mod tests {
     }
 
     #[test]
+    fn a_split_crossing_the_cut_card_reshuffles_at_the_next_round() {
+        use crate::shoe::OrderingGen;
+
+        let rules = Rules {
+            allow_insurance: false,
+            penetration: 0.1, // Five cards into a single deck.
+            ..Default::default()
+        };
+        let options = ShoeOptions::classic(rules.num_decks, rules.penetration, rules.burn_cards);
+        let (seed, mut ordering) = (0..256)
+            .find_map(|seed| {
+                let ordering = OrderingGen::new(&options, Xoshiro256PlusPlus::seed_from_u64(seed));
+                let cards = ordering.current();
+                // A splittable pair against a hard dealer total that stands.
+                let dealer_total = cards[1].bj_value() + cards[3].bj_value();
+                (cards[0] == cards[2]
+                    && cards[0] != Rank::Ace
+                    && cards[1] != Rank::Ace
+                    && cards[3] != Rank::Ace
+                    && dealer_total >= 17)
+                    .then_some((seed, ordering))
+            })
+            .expect("a split against a pat dealer in the seed range");
+        let codes = |cards: &[Rank]| {
+            cards
+                .iter()
+                .map(|card| u32::from(card.code()))
+                .collect::<Vec<_>>()
+        };
+        let first = codes(&ordering.current()[..6]);
+        let source = Source::shoe(&rules, "perfect", None, seed).unwrap();
+        let mut table = RoundMachine::new(rules, source, vec![100.0]);
+
+        let step = table.step(Answer::Bets(vec![10.0])).unwrap();
+        assert!(ask(&step).valid.split);
+        let step = table.step(Answer::Action(Action::Split)).unwrap();
+        let split_hands = vec![vec![first[0], first[4]], vec![first[2], first[5]]];
+        assert_eq!(ask(&step).players[0].hands, split_hands);
+        assert_eq!(table.source.cards_remaining(), 52);
+
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        assert_eq!(ask(&step).hand_index, 1);
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        let record = &finished(&step).record;
+        assert_eq!(record.players[0].hands, split_hands);
+        assert_eq!(record.dealer_cards, vec![first[1], first[3]]);
+        assert_eq!(record.cards_consumed, 6);
+        assert_eq!(table.source.cards_remaining(), 46);
+
+        ordering.advance();
+        let second = codes(&ordering.current()[..4]);
+        let mut step = table.step(Answer::Bets(vec![10.0])).unwrap();
+        while let Step::Ask(_) = step {
+            step = table.step(Answer::Action(Action::Stand)).unwrap();
+        }
+        let record = &finished(&step).record;
+        assert_eq!(record.players[0].first_cards, vec![second[0], second[2]]);
+        assert_eq!(record.dealer_cards[..2], [second[1], second[3]]);
+        assert_eq!(
+            table.source.cards_remaining(),
+            52 - record.cards_consumed as usize
+        );
+    }
+
+    #[test]
     fn a_rejected_answer_leaves_the_pending_question_intact() {
         let mut t = table(&[10, 9, 6, 8, 5]);
         let step = t.step(Answer::Bets(vec![10.0])).unwrap();
