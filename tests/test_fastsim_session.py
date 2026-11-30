@@ -360,6 +360,35 @@ def test_session_validates_inputs():
     session2.close()
 
 
+def test_session_rejected_second_wager_preserves_bankrolls_and_deal():
+    rules = make_rules()
+    # Seat 0 has 19, seat 1 has 17, and the dealer has 18.
+    session = open_session(
+        rules, n_players=2, bankroll=100.0, cards=[10, 10, 10, 9, 7, 8]
+    )
+    try:
+        bankrolls = [60.0, 15.0]
+        with pytest.raises(ValueError, match="seat 1: bet 20 exceeds bankroll 15"):
+            session.begin_round([10.0, 20.0], bankrolls=bankrolls)
+        assert session.money == [100.0, 100.0]
+        assert not session.round_active
+
+        step = session.begin_round([10.0, 15.0], bankrolls=bankrolls)
+        assert (step.phase, step.seat) == ("decision", 0)
+        assert [player.hands for player in step.players] == [[[10, 9]], [[10, 7]]]
+        assert [player.money for player in step.players] == [50.0, 0.0]
+        step = session.apply("stand")
+        assert (step.phase, step.seat) == ("decision", 1)
+        step = session.apply("stand")
+        assert step.phase == "round_over"
+        assert step.result.dealer_cards == [10, 8]
+        assert step.result.cards_consumed == 6
+        assert [player.net for player in step.result.players] == [10.0, -15.0]
+        assert session.money == [70.0, 0.0]
+    finally:
+        session.close()
+
+
 def test_session_stream_exhaustion_raises():
     rules = make_rules()
     session = cardsharp_core.Session(make_core_rules(rules), cards=bytes([10, 9, 6]))
