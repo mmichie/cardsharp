@@ -874,6 +874,70 @@ mod tests {
     }
 
     #[test]
+    fn a_split_that_exhausts_the_shoe_recycles_only_discards() {
+        let rules = Rules {
+            penetration: 1.0,
+            allow_insurance: false,
+            ..Default::default()
+        };
+        let mut shoe = Shoe::new(
+            ShoeOptions::classic(1, rules.penetration, 0),
+            Xoshiro256PlusPlus::seed_from_u64(3434),
+        );
+        shoe.begin_round();
+        for _ in 0..45 {
+            shoe.deal().unwrap();
+        }
+        shoe.end_round();
+        assert_eq!(shoe.cards_remaining(), 7);
+        let mut table = RoundMachine::new(rules, shoe, vec![100.0, 100.0]);
+
+        // The dealer has 19. Seat 0 stands on 20, then seat 1 splits kings.
+        let step = table.step(Answer::Bets(vec![10.0, 10.0])).unwrap();
+        assert_eq!(ask(&step).seat, 0);
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        assert_eq!(ask(&step).seat, 1);
+        assert!(ask(&step).valid.split);
+        let step = table.step(Answer::Action(Action::Split)).unwrap();
+        // The eight is the last card of the original shoe. The jack is recycled.
+        let split_hands = vec![vec![13, 8], vec![13, 11]];
+        assert_eq!(ask(&step).players[1].hands, split_hands);
+        assert_eq!(table.source.mid_round_reshuffles, 0);
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        assert_eq!(ask(&step).hand_index, 1);
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        let record = &finished(&step).record;
+        assert_eq!(record.cards_consumed, 8);
+        assert_eq!(record.dealer_cards, [9, 13]);
+        assert_eq!(record.players[0].hands, vec![vec![10, 10]]);
+        assert_eq!(record.players[0].winners, ["player"]);
+        assert_eq!(record.players[1].hands, split_hands);
+        assert_eq!(record.players[1].winners, ["dealer", "player"]);
+        assert_eq!(table.money(), &[110.0, 100.0]);
+        assert_eq!(table.source.mid_round_reshuffles, 1);
+        assert_eq!(table.source.cards_remaining(), 44);
+
+        // A full deck minus the eight exposed cards is the remaining shoe.
+        let mut expected_counts = [4; 13];
+        for rank in [10, 13, 9, 10, 13, 13, 8, 11] {
+            expected_counts[rank - 1] -= 1;
+        }
+        assert_eq!(table.source.remaining_rank_counts(), expected_counts);
+
+        let step = table.step(Answer::Bets(vec![10.0, 10.0])).unwrap();
+        assert_eq!(ask(&step).players[0].hands, vec![vec![13, 4]]);
+        assert_eq!(ask(&step).players[1].hands, vec![vec![6, 1]]);
+        let _ = table.step(Answer::Action(Action::Stand)).unwrap();
+        let step = table.step(Answer::Action(Action::Stand)).unwrap();
+        let record = &finished(&step).record;
+        assert_eq!(record.dealer_cards, [11, 12]);
+        assert_eq!(record.cards_consumed, 6);
+        assert_eq!(table.money(), &[100.0, 90.0]);
+        assert_eq!(table.source.mid_round_reshuffles, 1);
+        assert_eq!(table.source.cards_remaining(), 38);
+    }
+
+    #[test]
     fn a_rejected_answer_leaves_the_pending_question_intact() {
         let mut t = table(&[10, 9, 6, 8, 5]);
         let step = t.step(Answer::Bets(vec![10.0])).unwrap();
