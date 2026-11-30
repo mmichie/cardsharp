@@ -288,6 +288,43 @@ def test_session_early_surrender_flow():
     session.close()
 
 
+@pytest.mark.parametrize(
+    "allow_early_surrender, insurance_choice, expected_money",
+    [
+        pytest.param(True, "insure", 105.0, id="early-insured"),
+        pytest.param(False, "insure", 100.0, id="late-insured"),
+        pytest.param(True, "decline", 95.0, id="early-uninsured"),
+        pytest.param(False, "decline", 90.0, id="late-uninsured"),
+    ],
+)
+def test_session_no_peek_blackjack_settles_insurance_and_surrender(
+    allow_early_surrender, insurance_choice, expected_money
+):
+    rules = make_rules(dealer_peek=False, allow_early_surrender=allow_early_surrender)
+    bankroll = 100.0
+    # Player 10,6 against dealer A,K. Rank 13 encodes a king.
+    session = cardsharp_core.Session(
+        make_core_rules(rules), bankroll=bankroll, cards=bytes([10, 1, 6, 13])
+    )
+    try:
+        step = session.begin_round([10.0])
+        assert step.phase == "insurance"
+        assert step.dealer_cards == [1]
+        step = session.apply(insurance_choice)
+        assert step.phase == (
+            "early_surrender" if allow_early_surrender else "decision"
+        )
+        assert step.dealer_cards == [1]
+        assert "surrender" in step.valid_actions
+
+        step = session.apply("surrender")
+        assert step.phase == "round_over"
+        assert step.result.players[0].net == expected_money - bankroll
+        assert session.money == [expected_money]
+    finally:
+        session.close()
+
+
 def test_session_validates_inputs():
     rules = make_rules()
     session = cardsharp_core.Session(
