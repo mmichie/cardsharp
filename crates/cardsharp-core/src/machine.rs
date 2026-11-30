@@ -550,6 +550,11 @@ impl<S: DealSource + Clone> RoundMachine<S> {
         bets: Vec<f64>,
         bankrolls: Vec<f64>,
     ) -> Result<Step, StepError> {
+        self.accept_wagers(bets, bankrolls)?;
+        self.replay()
+    }
+
+    fn accept_wagers(&mut self, bets: Vec<f64>, bankrolls: Vec<f64>) -> Result<(), StepError> {
         if self.round.is_some() {
             return Err(StepError::RoundInProgress);
         }
@@ -589,7 +594,7 @@ impl<S: DealSource + Clone> RoundMachine<S> {
             log: Vec::new(),
             pending: None,
         });
-        self.replay()
+        Ok(())
     }
 
     /// Validate an answer against the pending ask and append it to the
@@ -663,6 +668,60 @@ impl<S: DealSource + Clone> RoundMachine<S> {
                 *round = None;
                 Err(StepError::CardsExhausted)
             }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    // From this crate: cargo kani --harness one_seat_wager_acceptance
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn one_seat_wager_acceptance() {
+        let bet = f64::from_bits(kani::any());
+        let bankroll = f64::from_bits(kani::any());
+        let min_bet = f64::from_bits(kani::any());
+        let max_bet = f64::from_bits(kani::any());
+
+        let rules = Rules {
+            min_bet,
+            max_bet,
+            ..Rules::default()
+        };
+        let starting_balance = 1000.0;
+        let source = CardStream::new(vec![Rank::Ten]);
+        let mut table = RoundMachine::new(rules, source, vec![starting_balance]);
+        // This is the state transition called by begin_round_with_bankrolls
+        // before it starts dealing, including when called through step.
+        let result = table.accept_wagers(vec![bet], vec![bankroll]);
+
+        // A binary64 value is finite exactly when its exponent is not all ones.
+        const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+        let bet_is_finite = bet.to_bits() & EXPONENT != EXPONENT;
+        let bankroll_is_finite = bankroll.to_bits() & EXPONENT != EXPONENT;
+        let valid = bet_is_finite
+            && bankroll_is_finite
+            && min_bet <= bet
+            && bet <= max_bet
+            && bet <= bankroll;
+
+        kani::cover!(valid, "a valid wager is reachable");
+        kani::cover!(bet.is_nan(), "a NaN wager is reachable");
+        kani::cover!(bet.is_infinite(), "an infinite wager is reachable");
+
+        assert_eq!(result.is_ok(), valid);
+        assert_eq!(table.round_active(), valid);
+        assert_eq!(table.money(), &[starting_balance]);
+        assert_eq!(table.source.consumed(), 0);
+        if !valid {
+            assert!(matches!(
+                result,
+                Err(StepError::BetOutsideLimits { .. }
+                    | StepError::InvalidBankroll { .. }
+                    | StepError::BetExceedsBankroll { .. })
+            ));
         }
     }
 }
