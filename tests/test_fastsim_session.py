@@ -321,6 +321,48 @@ def test_session_resplit_aces_requires_room_and_funds(
         session.close()
 
 
+@pytest.mark.parametrize(
+    "dealer_hole, dealer_draws, winners, expected_net",
+    [
+        pytest.param(6, [4], ["player", "draw"], 10.0, id="dealer-draws-to-20"),
+        pytest.param(1, [], ["dealer", "dealer"], -20.0, id="dealer-blackjack"),
+    ],
+)
+def test_session_five_card_charlie_finishes_only_its_split_hand(
+    dealer_hole, dealer_draws, winners, expected_net
+):
+    rules = make_rules(dealer_peek=False, allow_obo=False, five_card_charlie=True)
+    bankroll = 100.0
+    cards = [6, 10, 6, dealer_hole, 2, 10, 2, 2, 2, 4, *dealer_draws]
+    session = open_session(rules, bankroll=bankroll, cards=cards)
+    try:
+        step = session.begin_round([10.0])
+        assert "split" in step.valid_actions
+        step = session.apply("split")
+        for _ in range(3):
+            assert (step.phase, step.hand_index) == ("decision", 0)
+            step = session.apply("hit")
+
+        assert (step.phase, step.hand_index) == ("decision", 1)
+        assert step.players[0].hands == [[6, 2, 2, 2, 2], [6, 10]]
+        step = session.apply("hit")
+        assert (step.phase, step.hand_index) == ("decision", 1)
+        step = session.apply("stand")
+
+        assert step.phase == "round_over"
+        result = step.result
+        assert result.cards_consumed == len(cards)
+        assert result.dealer_cards == [10, dealer_hole, *dealer_draws]
+        player = result.players[0]
+        assert player.hands == [[6, 2, 2, 2, 2], [6, 10, 4]]
+        assert player.total_bet == 20.0
+        assert player.winners == winners
+        assert player.net == expected_net
+        assert session.money == [bankroll + expected_net]
+    finally:
+        session.close()
+
+
 def test_session_early_surrender_flow():
     rules = make_rules(allow_early_surrender=True, dealer_peek=False)
     # Player 10,6 vs dealer 10: early surrender forfeits half before peek.
