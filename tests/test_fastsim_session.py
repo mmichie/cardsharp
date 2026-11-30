@@ -430,3 +430,47 @@ def test_open_session_facade_and_multiseat_order():
     assert step.result.players[1].winners == ["player"]
     assert session.money == [510.0, 525.0]
     session.close()
+
+
+@pytest.mark.parametrize(
+    "allow_obo, expected_second_bankroll",
+    [
+        pytest.param(True, 80.0, id="original-bets-only"),
+        pytest.param(False, 40.0, id="all-bets-lose"),
+    ],
+)
+def test_session_no_peek_insurance_and_split_refunds_stay_with_each_seat(
+    allow_obo, expected_second_bankroll
+):
+    rules = make_rules(dealer_peek=False, allow_obo=allow_obo)
+    bankroll = 100.0
+    # Seat 0 has 19, seat 1 splits eights to make 11 and 18, and dealer has A,K.
+    cards = [10, 8, 1, 9, 8, 13, 3, 10, 9]
+    session = open_session(rules, n_players=2, bankroll=bankroll, cards=cards)
+    try:
+        step = session.begin_round([10.0, 20.0])
+        script = [
+            ("insurance", 0, 0, "insure"),
+            ("insurance", 1, 0, "decline"),
+            ("decision", 0, 0, "stand"),
+            ("decision", 1, 0, "split"),
+            ("decision", 1, 0, "double"),
+            ("decision", 1, 1, "stand"),
+        ]
+        for phase, seat, hand, answer in script:
+            assert (step.phase, step.seat, step.hand_index) == (phase, seat, hand)
+            assert step.dealer_cards == [1]
+            step = session.apply(answer)
+
+        assert step.phase == "round_over"
+        result = step.result
+        assert result.dealer_cards == [1, 13]
+        assert result.cards_consumed == len(cards)
+        insured, split = result.players
+        assert insured.net == 0.0
+        assert split.hands == [[8, 3, 9], [8, 10]]
+        assert split.bets == [40.0, 20.0]
+        assert split.net == expected_second_bankroll - bankroll
+        assert session.money == [100.0, expected_second_bankroll]
+    finally:
+        session.close()
