@@ -1033,4 +1033,138 @@ mod verification {
         kani::cover!(offered && !take);
         kani::cover!(bought && balance >= stake && !valid.double && !valid.split);
     }
+
+    const NATURAL: u8 = 23;
+    const CHARLIE: u8 = 22;
+
+    fn hand_with_cards(ranks: &[Rank]) -> Hand {
+        let mut hand = Hand::new();
+        for &rank in ranks {
+            hand.add(rank);
+        }
+        hand
+    }
+
+    fn two_card_hand(first: Rank, second: Rank, split: bool) -> (Hand, u8) {
+        let mut hand = hand_with_cards(&[first, second]);
+        if split {
+            hand.mark_split();
+        }
+        // With two cards, an ace can always be counted as eleven. Rank codes
+        // are their point values with faces capped at ten and aces at one.
+        let base = first.code().min(10) + second.code().min(10);
+        let total = base
+            + if first == Rank::Ace || second == Rank::Ace {
+                10
+            } else {
+                0
+            };
+        let strength = if total == 21 && !split {
+            NATURAL
+        } else {
+            total
+        };
+        (hand, strength)
+    }
+
+    fn assert_settlement(
+        (player_hand, player_strength): (Hand, u8),
+        (dealer, dealer_strength): (Hand, u8),
+        rules: &Rules,
+    ) -> (Winner, f64) {
+        let mut player = PlayerRound::new(100.0);
+        player.place_bet(10.0);
+        // No-peek play records the natural flag from the dealt player hand.
+        player.blackjack = player_hand.is_blackjack();
+        player.hands[0] = player_hand;
+        let mut players = [player];
+        calculate_winner(&mut players, &dealer, rules);
+        handle_payouts(&mut players, &dealer, rules);
+
+        let (expected_winner, expected_return) = match player_strength.cmp(&dealer_strength) {
+            std::cmp::Ordering::Greater if player_strength == NATURAL => (Winner::Player, 25.0),
+            std::cmp::Ordering::Greater => (Winner::Player, 20.0),
+            std::cmp::Ordering::Equal => (Winner::Draw, 10.0),
+            std::cmp::Ordering::Less => (Winner::Dealer, 0.0),
+        };
+        let seat = &players[0];
+        let gross_return = seat.money - 90.0;
+        assert_eq!(seat.winners.as_slice(), &[expected_winner]);
+        assert_eq!(gross_return, expected_return);
+        (seat.winners[0], gross_return)
+    }
+
+    // From this crate: cargo kani --harness settlement
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn two_card_settlement() {
+        let split = kani::any();
+        let player = two_card_hand(symbolic_rank(), symbolic_rank(), split);
+        let dealer = two_card_hand(symbolic_rank(), symbolic_rank(), false);
+        let player_strength = player.1;
+        let dealer_strength = dealer.1;
+        let (winner, gross_return) = assert_settlement(player, dealer, &Rules::default());
+
+        kani::cover!(!split && player_strength == NATURAL && gross_return == 25.0);
+        kani::cover!(split && player_strength == 21 && gross_return == 20.0);
+        kani::cover!(player_strength == 20 && dealer_strength == 20 && winner == Winner::Draw);
+        kani::cover!(
+            player_strength == NATURAL && dealer_strength == NATURAL && gross_return == 10.0
+        );
+        kani::cover!(
+            split && player_strength == 21 && dealer_strength == NATURAL && gross_return == 0.0
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn multi_card_settlement() {
+        use Rank::{Ace, Five, Four, Six, Ten, Three, Two};
+
+        let player_case = kani::any::<u8>();
+        let dealer_case = kani::any::<u8>();
+        kani::assume(player_case < 6 && dealer_case < 4);
+        let charlie_enabled = kani::any();
+        let rules = Rules {
+            five_card_charlie: charlie_enabled,
+            ..Rules::default()
+        };
+
+        // Strength compares ordinary totals directly, ranks naturals and
+        // Charlies above 21, and treats two busted hands as a dealer win.
+        let player = match player_case {
+            0 => (
+                hand_with_cards(&[Two; 5]),
+                if charlie_enabled { CHARLIE } else { 10 },
+            ),
+            1 => (hand_with_cards(&[Ten, Five, Two, Two, Three]), 0),
+            2 => (hand_with_cards(&[Ten, Six, Five]), 21),
+            3 => (hand_with_cards(&[Ten, Four, Four]), 18),
+            4 => two_card_hand(Ten, Ace, false),
+            _ => two_card_hand(Ten, Ace, true),
+        };
+        let dealer = match dealer_case {
+            0 => (hand_with_cards(&[Ten, Ten]), 20),
+            1 => (hand_with_cards(&[Ace, Ten]), NATURAL),
+            2 => (hand_with_cards(&[Ten, Six, Five]), 21),
+            _ => (hand_with_cards(&[Ten, Six, Ten]), 1),
+        };
+        let (winner, gross_return) = assert_settlement(player, dealer, &rules);
+        kani::cover!(
+            charlie_enabled && player_case == 0 && dealer_case == 0 && gross_return == 20.0
+        );
+        kani::cover!(
+            charlie_enabled && player_case == 0 && dealer_case == 1 && gross_return == 0.0
+        );
+        kani::cover!(
+            !charlie_enabled && player_case == 0 && dealer_case == 0 && gross_return == 0.0
+        );
+        kani::cover!(
+            charlie_enabled && player_case == 1 && dealer_case == 3 && winner == Winner::Dealer
+        );
+        kani::cover!(player_case == 2 && dealer_case == 2 && gross_return == 10.0);
+        kani::cover!(player_case == 3 && dealer_case == 3 && gross_return == 20.0);
+        kani::cover!(player_case == 4 && dealer_case == 2 && gross_return == 25.0);
+        kani::cover!(player_case == 5 && dealer_case == 2 && gross_return == 10.0);
+    }
 }
