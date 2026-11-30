@@ -7,7 +7,7 @@
 //! and the exact multiset of cards left in the shoe. The dealer still
 //! draws physically afterwards -- the shoe trajectory, cut-card dynamics,
 //! and counting behavior are unchanged -- so by the tower property the
-//! recorded estimator keeps the same mean with strictly less variance.
+//! recorded estimator keeps the same mean with no more variance.
 //!
 //! Scope notes, stated plainly:
 //! - This conditions on the dealer's HOLE CARD (the engine knows it).
@@ -20,9 +20,8 @@
 //!   to be priced per outcome; under peek, the peek already excluded it.
 //! - Non-CSM shoes only: the recursion models draws without replacement
 //!   from the remaining shoe, which is exactly how the cut-card shoe
-//!   deals. (A mid-round exhaustion reshuffle during the dealer's draws
-//!   would recycle discards the recursion does not model; that requires
-//!   penetration ~1.0, far outside supported counting/analysis configs.)
+//!   deals before exhaustion. When any possible dealer line needs to
+//!   recycle discards, the round records its realized net instead.
 
 use crate::card::Rank;
 use crate::rules::Rules;
@@ -103,7 +102,8 @@ fn dealer_should_hit(total: u32, soft: bool, rules: &Rules) -> bool {
 /// classes (ten/jack/queen/king are interchangeable for dealer totals,
 /// so collapsing them is exact and prunes the recursion's branching).
 /// Class order: ace, 2..9, ten-class. Draws are without replacement;
-/// probabilities accumulate into `dist` weighted by `p`.
+/// probabilities accumulate into `dist` weighted by `p`. Returns false
+/// if any possible draw order requires more cards than remain.
 fn outcome_distribution(
     total: u32,
     soft: bool,
@@ -112,13 +112,15 @@ fn outcome_distribution(
     rules: &Rules,
     p: f64,
     dist: &mut [f64; OUTCOMES],
-) {
+) -> bool {
     if !dealer_should_hit(total, soft, rules) {
         let idx = if total > 21 { 5 } else { outcome_index(total) };
         dist[idx] += p;
-        return;
+        return true;
     }
-    debug_assert!(n_remaining > 0, "dealer must hit but the shoe is empty");
+    if n_remaining == 0 {
+        return false;
+    }
     for class_idx in 0..10 {
         let count = class_counts[class_idx];
         if count == 0 {
@@ -133,7 +135,7 @@ fn outcome_distribution(
         let p_draw = p * count as f64 / n_remaining as f64;
         let (next_total, next_soft) = dealer_add(total, soft, rank);
         class_counts[class_idx] -= 1;
-        outcome_distribution(
+        let complete = outcome_distribution(
             next_total,
             next_soft,
             class_counts,
@@ -143,7 +145,11 @@ fn outcome_distribution(
             dist,
         );
         class_counts[class_idx] += 1;
+        if !complete {
+            return false;
+        }
     }
+    true
 }
 
 /// Collapse 13 rank counts (Rank::ALL order) into the ten value classes
@@ -157,8 +163,13 @@ fn collapse_to_classes(counts: &[u32; 13]) -> [u32; 10] {
 }
 
 /// Expected total payout to the players over the dealer's draw
-/// distribution. `dealer` is the dealer's two-card state; `counts` the
-/// exact remaining-shoe composition the dealer will draw from.
+/// distribution given the dealer's total and soft status. The rank
+/// counts describe the remaining shoe and sum to `n_remaining`.
+///
+/// # Panics
+///
+/// Panics if a draw order can exhaust the remaining shoe before the dealer
+/// finishes. Use [`try_expected_payout`] when the shoe may be short.
 pub fn expected_payout(
     dealer_total: u32,
     dealer_soft: bool,
@@ -167,9 +178,23 @@ pub fn expected_payout(
     rules: &Rules,
     hands: &[LiveHand],
 ) -> f64 {
+    try_expected_payout(dealer_total, dealer_soft, counts, n_remaining, rules, hands)
+        .expect("dealer can exhaust the remaining shoe before finishing")
+}
+
+/// Expected payout when all dealer draw orders finish using the current
+/// shoe. Returns `None` if any order needs to recycle discards.
+pub fn try_expected_payout(
+    dealer_total: u32,
+    dealer_soft: bool,
+    counts: &[u32; 13],
+    n_remaining: u32,
+    rules: &Rules,
+    hands: &[LiveHand],
+) -> Option<f64> {
     let mut classes = collapse_to_classes(counts);
     let mut dist = [0.0f64; OUTCOMES];
-    outcome_distribution(
+    if !outcome_distribution(
         dealer_total,
         dealer_soft,
         &mut classes,
@@ -177,14 +202,16 @@ pub fn expected_payout(
         rules,
         1.0,
         &mut dist,
-    );
+    ) {
+        return None;
+    }
     let mut expected = 0.0;
     for (outcome, p) in dist.iter().enumerate() {
         if *p > 0.0 {
             expected += p * payout_for_outcome(hands, outcome);
         }
     }
-    expected
+    Some(expected)
 }
 
 #[cfg(test)]
@@ -265,7 +292,15 @@ mod tests {
         assert_eq!(classes[9], 96, "ten-class collapses T/J/Q/K");
         let before = classes;
         let mut dist = [0.0f64; OUTCOMES];
-        outcome_distribution(12, false, &mut classes, 312, &rules, 1.0, &mut dist);
+        assert!(outcome_distribution(
+            12,
+            false,
+            &mut classes,
+            312,
+            &rules,
+            1.0,
+            &mut dist
+        ));
         let total: f64 = dist.iter().sum();
         assert!((total - 1.0).abs() < 1e-9, "probabilities sum to {total}");
         assert_eq!(classes, before, "recursion must restore counts");

@@ -729,6 +729,7 @@ mod verification {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::round::RoundResult;
     #[cfg(feature = "serde")]
     use crate::rules::DoubleOn;
 
@@ -1131,6 +1132,123 @@ mod tests {
             assert_eq!(result.cards_consumed, 7);
             assert_eq!(t.money(), &[bankroll]);
         }
+    }
+
+    fn stand_round<S: DealSource>(
+        source: &mut S,
+        rules: &Rules,
+        conditional_settlement: bool,
+    ) -> Result<RoundResult, OutOfCards> {
+        let config = RoundConfig {
+            initial_bankroll: 100.0,
+            conditional_settlement,
+        };
+        let mut decider = ReplayDecider::new(&[10.0], &[Reply::Act(Action::Stand)]);
+        play_round(
+            source,
+            rules,
+            &config,
+            &mut decider,
+            vec![PlayerRound::new(100.0)],
+        )
+    }
+
+    fn for_each_draw_order(cards: &mut [u8], offset: usize, visit: &mut impl FnMut(&[u8])) {
+        if offset == cards.len() {
+            visit(cards);
+            return;
+        }
+        for index in offset..cards.len() {
+            cards.swap(offset, index);
+            for_each_draw_order(cards, offset + 1, visit);
+            cards.swap(offset, index);
+        }
+    }
+
+    #[test]
+    fn conditional_settlement_matches_every_short_shoe_draw_order() {
+        for dealer_hit_soft_17 in [false, true] {
+            let rules = Rules {
+                dealer_peek: true,
+                allow_insurance: false,
+                dealer_hit_soft_17,
+                ..Rules::default()
+            };
+            let mut actual_nets = Vec::new();
+            let mut estimates = Vec::new();
+            // The two twos are separate cards, so enumerate labeled orders.
+            for_each_draw_order(&mut [2, 6, 2, 11, 3, 4], 0, &mut |draws| {
+                let mut cards = vec![10, 1, 10, 6]; // player 20 vs dealer soft 17
+                cards.extend_from_slice(draws);
+                let actual = stand_round(&mut stream(&cards), &rules, false).unwrap();
+                let estimated = stand_round(&mut stream(&cards), &rules, true).unwrap();
+                actual_nets.push(actual.players[0].net());
+                estimates.push(estimated.conditional_net.unwrap());
+                assert_eq!(estimated.dealer.ranks(), actual.dealer.ranks());
+                assert_eq!(estimated.players[0].net(), actual.players[0].net());
+            });
+            assert_eq!(actual_nets.len(), 720);
+            let average = actual_nets.iter().sum::<f64>() / actual_nets.len() as f64;
+            if dealer_hit_soft_17 {
+                assert!(
+                    actual_nets.contains(&10.0)
+                        && actual_nets.contains(&0.0)
+                        && actual_nets.contains(&-10.0)
+                );
+            } else {
+                assert_eq!(average, 10.0);
+            }
+            for estimate in estimates {
+                assert!((estimate - average).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn conditional_settlement_falls_back_if_any_order_runs_out() {
+        let rules = Rules {
+            dealer_peek: true,
+            allow_insurance: false,
+            dealer_hit_soft_17: true,
+            ..Rules::default()
+        };
+        // A two first makes soft 19. A six first demotes the ace; after
+        // the two, the dealer still has to hit hard 15 on an empty stream.
+        let incomplete = [10, 1, 10, 6, 6, 2];
+        let complete = [10, 1, 10, 6, 2, 6];
+        assert!(stand_round(&mut stream(&incomplete), &rules, false).is_err());
+        let actual = stand_round(&mut stream(&complete), &rules, false).unwrap();
+        let estimated = stand_round(&mut stream(&complete), &rules, true).unwrap();
+        assert_eq!(actual.players[0].net(), 10.0);
+        assert_eq!(estimated.conditional_net, Some(actual.players[0].net()));
+        assert!(stand_round(&mut stream(&incomplete), &rules, true).is_err());
+    }
+
+    #[test]
+    fn conditional_settlement_falls_back_on_a_shoe_that_recycles_discards() {
+        let rules = Rules {
+            num_decks: 1,
+            penetration: 1.0,
+            burn_cards: 46,
+            dealer_peek: true,
+            allow_insurance: false,
+            ..Rules::default()
+        };
+        let rng = Xoshiro256PlusPlus::seed_from_u64(40);
+        let mut actual_shoe = Shoe::new(ShoeOptions::classic(1, 1.0, 46), rng);
+        let mut estimated_shoe = actual_shoe.clone();
+        assert_eq!(actual_shoe.cards_remaining(), 6);
+        let actual = stand_round(&mut actual_shoe, &rules, false).unwrap();
+        let estimated = stand_round(&mut estimated_shoe, &rules, true).unwrap();
+        assert_eq!(actual_shoe.mid_round_reshuffles, 1);
+        assert_eq!(estimated_shoe.mid_round_reshuffles, 1);
+        assert_eq!(
+            estimated_shoe.remaining_rank_counts(),
+            actual_shoe.remaining_rank_counts()
+        );
+        assert_eq!(estimated.dealer.ranks(), actual.dealer.ranks());
+        assert_eq!(actual.players[0].net(), 10.0);
+        assert_eq!(estimated.conditional_net, Some(actual.players[0].net()));
     }
 
     #[test]

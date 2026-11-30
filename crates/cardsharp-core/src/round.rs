@@ -421,8 +421,8 @@ pub fn play_round<S: DealSource, D: Decider>(
 
     shoe.end_round();
 
-    // When no hand's outcome depended on the dealer's draws (or settlement
-    // was off for this round), the conditional net IS the realized net.
+    // Use the realized net if settlement was already fixed or if the
+    // remaining shoe couldn't model every possible dealer draw order.
     let conditional_net = if cfg.conditional_settlement {
         let realized: f64 = players.iter().map(|p| p.net()).sum();
         Some(conditional_payout_net.unwrap_or(realized))
@@ -497,15 +497,15 @@ fn conditional_round_net<S: DealSource>(
     if n_remaining == 0 {
         return None; // mid-round exhaustion edge: settle on realized cards
     }
-    let mut counts = shoe.remaining_rank_counts();
-    let expected_payout = settle::expected_payout(
+    let counts = shoe.remaining_rank_counts();
+    let expected_payout = settle::try_expected_payout(
         dealer.value(),
         dealer.is_soft(),
-        &mut counts,
+        &counts,
         n_remaining,
         rules,
         &live,
-    );
+    )?;
 
     let money_now: f64 = players.iter().map(|p| p.money).sum();
     let bankrolls = cfg.initial_bankroll * players.len() as f64;
