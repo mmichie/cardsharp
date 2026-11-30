@@ -149,6 +149,46 @@ fn conditional_settlement_uses_each_seats_starting_bankroll() {
     }
 }
 
+#[test]
+fn conditional_settlement_preserves_fractional_seat_nets() {
+    use Rank::{Eight, Five, Four, Nine, Seven, Six, Ten};
+
+    let cfg = RoundConfig {
+        initial_bankroll: 100.0,
+        conditional_settlement: true,
+    };
+    // The players stand on 19 and 17. A pat 18 pays only the first
+    // seat. Starting at 16, the dealer draws to 20 or 21, so both lose
+    // regardless of the order of the remaining cards.
+    for (hole, expected_dealer_total, bankroll, bet) in [
+        (Eight, 18, 1_000_000.0, 0.10),
+        (Six, 20, 1_000_000.0, 0.10),
+        (Six, 20, 1.0e16, 0.25),
+    ] {
+        let rules = Rules {
+            min_bet: bet,
+            ..six_deck()
+        };
+        let mut stream = CardStream::new(vec![Ten, Ten, Ten, Nine, Seven, hole, Four, Five]);
+        let result = play_round(
+            &mut stream,
+            &rules,
+            &cfg,
+            &mut AlwaysStand,
+            vec![PlayerRound::new(bankroll), PlayerRound::new(100.0)],
+        )
+        .unwrap();
+
+        assert_eq!(result.dealer.value(), expected_dealer_total);
+        let realized = result.players.iter().map(PlayerRound::net).sum();
+        assert_eq!(
+            result.conditional_net,
+            Some(realized),
+            "dealer hole {hole:?}, bankroll {bankroll}, bet {bet}"
+        );
+    }
+}
+
 /// The batch runner and the strategy table are reachable too, so a
 /// downstream can price a rule set rather than only play one hand.
 #[test]

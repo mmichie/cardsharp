@@ -407,6 +407,7 @@ pub fn play_round<S: DealSource, D: Decider>(
     if !round_over {
         players_turn(&mut players, dealer_up, shoe, rules, decider)?;
         if cfg.conditional_settlement
+            && rules.should_dealer_hit(&dealer)
             && rules.supports_conditional_settlement()
             && shoe.draws_without_replacement()
         {
@@ -457,12 +458,11 @@ fn offer_insurance<D: Decider>(
     }
 }
 
-/// The Rao-Blackwellized round net: the players' current money (stakes
+/// The Rao-Blackwellized round net: the players' current net (stakes
 /// already posted, dealer-independent payouts already made) plus the
-/// exact expected payout of every live hand over the dealer's draw
-/// distribution, relative to the table's starting bankroll. Returns None
-/// when nothing depends on the dealer (the realized net is already
-/// exact) or when the shoe cannot support the recursion.
+/// expected payout of every live hand over the dealer's draw distribution.
+/// Returns None when nothing depends on the dealer or the shoe cannot
+/// support the recursion.
 fn conditional_round_net<S: DealSource>(
     players: &[PlayerRound],
     dealer: &Hand,
@@ -507,9 +507,10 @@ fn conditional_round_net<S: DealSource>(
         &live,
     )?;
 
-    let money_now: f64 = players.iter().map(|p| p.money).sum();
-    let bankrolls: f64 = players.iter().map(|p| p.initial_bankroll).sum();
-    Some(money_now + fixed_payout + expected_payout - bankrolls)
+    // Subtract each starting bankroll before summing, so a large balance
+    // cannot round away another seat's much smaller gain or loss.
+    let net_now: f64 = players.iter().map(PlayerRound::net).sum();
+    Some(net_now + fixed_payout + expected_payout)
 }
 
 /// Early surrender offer, before the dealer peeks. The Python engine asks
