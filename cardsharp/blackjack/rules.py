@@ -285,12 +285,7 @@ class Rules:
         return self.min_bet
 
     def get_max_bet(self) -> float:
-        """
-        Get the maximum bet allowed in the game.
-
-        Returns:
-            float: Maximum bet allowed in the game.
-        """
+        """Get the maximum opening wager."""
         return self.max_bet
 
     def can_late_surrender(self) -> bool:

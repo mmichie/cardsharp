@@ -599,7 +599,31 @@ def test_martingale_progresses_independent_seats_after_settlement(monkeypatch):
     ]
 
 
-def test_martingale_respects_table_maximum_when_the_bet_reaches_it():
+@pytest.mark.parametrize(
+    "bankroll,actions,net,consumed",
+    [
+        pytest.param(20, ["double"], -20, 5, id="funded"),
+        pytest.param(10, ["hit", "hit"], -10, 6, id="unaffordable"),
+    ],
+)
+def test_table_maximum_caps_opening_wager(bankroll, actions, net, consumed):
+    rules = make_rules(num_decks=1, max_bet=10, allow_surrender=False)
+    cards = [5, 10, 6, 8, 2, 10, 10, 10]
+    strategy = BasicStrategy()
+    assert assert_streams_match(rules, strategy, cards, bankroll=bankroll) == 1
+    [record] = cardsharp_core.play_card_stream(
+        make_core_rules(rules),
+        encode_strategy_table(strategy, rules),
+        bytes(cards),
+        initial_bankroll=bankroll,
+    )
+    assert record.players[0].actions == [actions]
+    assert record.players[0].initial_bet == 10
+    assert record.players[0].net == net
+    assert record.cards_consumed == consumed
+
+
+def test_martingale_can_double_at_the_opening_table_maximum():
     cards = [10, 10, 7, 8, 10, 10, 7, 8, 5, 10, 6, 8, 9]
     rules = make_rules(max_bet=30, allow_surrender=False)
     strategy = MartingaleStrategy(max_bet_override=100)
@@ -612,8 +636,8 @@ def test_martingale_respects_table_maximum_when_the_bet_reaches_it():
     )
     assert [r["initial"] for r in python_rounds] == [10, 20, 30]
     assert [r.players[0].initial_bet for r in rust_rounds] == [10, 20, 30]
-    assert rust_rounds[-1].players[0].actions == [["hit", "stand"]]
-    assert rust_rounds[-1].players[0].net == python_rounds[-1]["net"] == 30
+    assert rust_rounds[-1].players[0].actions == [["double"]]
+    assert rust_rounds[-1].players[0].net == python_rounds[-1]["net"] == 60
 
 
 @pytest.mark.parametrize("resplit_aces,expected_hands", [(False, 2), (True, 3)])

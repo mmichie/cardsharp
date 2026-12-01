@@ -286,6 +286,29 @@ def test_verify_dealer_actions(blackjack_verifier):
     assert result.passed
 
 
+def test_verify_bet_sizes_accepts_doubled_opening_maximum(blackjack_verifier):
+    verifier, event_store, session_id, round_id, rules = blackjack_verifier
+    hand_id = event_store.create_player_hand(
+        round_id=round_id, player_id=1, seat_position=1, initial_bet=rules.max_bet
+    )
+    event_store.update_player_hand_result(
+        hand_id=hand_id,
+        final_value=20,
+        is_soft=False,
+        is_blackjack=False,
+        is_busted=False,
+        result="win",
+        payout=4 * rules.max_bet,
+        final_bet=2 * rules.max_bet,
+    )
+    assert verifier.verify_bet_sizes(session_id).passed
+
+    event_store.create_player_hand(
+        round_id=round_id, player_id=2, seat_position=2, initial_bet=rules.max_bet + 1
+    )
+    assert not verifier.verify_bet_sizes(session_id).passed
+
+
 @pytest.fixture
 def statistical_validator(sqlite_event_store):
     """Set up a test database and validator."""

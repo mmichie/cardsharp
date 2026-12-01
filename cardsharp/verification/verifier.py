@@ -426,7 +426,7 @@ class BlackjackVerifier:
 
     def verify_bet_sizes(self, session_id: int) -> VerificationResult:
         """
-        Verify that bet sizes are within the allowed limits.
+        Verify that opening wagers are within the allowed limits.
 
         Args:
             session_id: The ID of the session to verify
@@ -453,7 +453,7 @@ class BlackjackVerifier:
         # Check all bets
         cursor.execute(
             """
-            SELECT h.hand_id, h.initial_bet, h.final_bet 
+            SELECT h.hand_id, h.initial_bet
             FROM player_hands h
             JOIN rounds r ON h.round_id = r.round_id
             WHERE r.session_id = ?
@@ -464,7 +464,6 @@ class BlackjackVerifier:
         for row in cursor.fetchall():
             hand_id = row["hand_id"]
             initial_bet = row["initial_bet"]
-            final_bet = row["final_bet"]
 
             # Check initial bet
             if initial_bet < min_bet:
@@ -479,14 +478,6 @@ class BlackjackVerifier:
                     VerificationType.BET_SIZES,
                     False,
                     f"Hand {hand_id}: Initial bet {initial_bet} is above maximum {max_bet}",
-                )
-
-            # Check final bet (could be higher due to doubling down)
-            if final_bet > max_bet:
-                return VerificationResult(
-                    VerificationType.BET_SIZES,
-                    False,
-                    f"Hand {hand_id}: Final bet {final_bet} is above maximum {max_bet}",
                 )
 
         # All bet size checks passed

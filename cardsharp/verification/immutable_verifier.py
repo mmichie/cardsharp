@@ -449,7 +449,7 @@ class ImmutableStateVerifier:
 
     def verify_bet_sizes(self) -> VerificationResult:
         """
-        Verify that bet sizes are within the allowed limits.
+        Verify that opening wagers are within the allowed limits.
 
         Returns:
             A verification result
@@ -481,35 +481,6 @@ class ImmutableStateVerifier:
                     False,
                     f"Player {player_id}: Bet {amount} is above maximum {max_bet}",
                 )
-
-        # Check double downs don't exceed max bet
-        player_action_transitions = self.recorder.get_transitions_by_action(
-            "PLAYER_ACTION"
-        )
-
-        for transition in player_action_transitions:
-            details = transition.details
-
-            if details.get("action", "") == "DOUBLE":
-                player_id = details.get("player_id", "")
-                prev_state = transition.prev_state
-
-                # Find the player and their current hand
-                player = None
-                for p in prev_state.players:
-                    if p.id == player_id:
-                        player = p
-                        break
-
-                if player and player.current_hand:
-                    final_bet = player.current_hand.bet * 2
-
-                    if final_bet > max_bet:
-                        return VerificationResult(
-                            VerificationType.BET_SIZES,
-                            False,
-                            f"Player {player_id}: Doubled bet {final_bet} is above maximum {max_bet}",
-                        )
 
         # All bet size checks passed
         return VerificationResult(VerificationType.BET_SIZES, True)

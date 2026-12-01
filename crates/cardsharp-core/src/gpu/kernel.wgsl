@@ -577,11 +577,8 @@ fn valid_actions_property(seat: u32) -> u32 {
     }
     var valid = V_HIT_STAND;
     if n == 2u {
-        if can_double_down(i) {
-            // doubled_bet <= max_bet, exact in eighth-units
-            if h_bet_e8[i] * 2 <= params.max_bet_e8 {
-                valid = valid | (1u << A_DOUBLE);
-            }
+        if can_double_down(i) && p_money_e8[seat] >= h_bet_e8[i] {
+            valid = valid | (1u << A_DOUBLE);
         }
         if is_pair(i) && can_split(i) && p_nhands[seat] < params.max_hands {
             valid = valid | (1u << A_SPLIT);

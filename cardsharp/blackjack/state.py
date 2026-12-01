@@ -428,12 +428,7 @@ class PlayersTurnState(GameState):
         if not has_doubled and len(hand.cards) == 2:
             # Check double down based on game rules and hand value
             if not is_split_ace and game.rules.can_double_down(hand):
-                bet = player.bets[hand_index]
-                # Martingale can reach the opening table limit as bets rise.
-                if player.can_afford(bet) and (
-                    not isinstance(getattr(player, "strategy", None), MartingaleStrategy)
-                    or 2 * bet <= game._max_bet
-                ):
+                if player.can_afford(player.bets[hand_index]):
                     valid_actions.append(Action.DOUBLE)
 
             # Check split

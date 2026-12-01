@@ -446,6 +446,70 @@ fn gpu_matches_cpu_edge_bankrolls_and_bets() {
 }
 
 #[test]
+fn fixed_deck_doubles_at_the_opening_table_maximum_if_funded() {
+    use super::{F_EXHAUSTED, F_GUARD, GpuSegment, build_config, pack_ordering, run_wave};
+    use crate::card::Rank::{self, Eight, Five, Six, Ten, Two};
+
+    if !gpu_available() {
+        return;
+    }
+    let rules = Rules {
+        num_decks: 1,
+        max_bet: 10.0,
+        dealer_peek: true,
+        allow_surrender: false,
+        ..base_rules()
+    };
+    let prefix = [Five, Ten, Six, Eight, Two, Ten];
+    let mut remaining = Rank::ALL.repeat(4);
+    for card in prefix {
+        remaining.remove(remaining.iter().position(|rank| *rank == card).unwrap());
+    }
+    let ordering: Vec<Rank> = prefix.into_iter().chain(remaining).collect();
+    let options = shoe_options(&rules, ShuffleStyle::Perfect);
+    let table = test_table();
+    let gpu = super::ctx().unwrap();
+    for (bankroll, doubled, consumed, expected_net) in
+        [(20.0, true, 5, -20.0), (10.0, false, 6, -10.0)]
+    {
+        let mut cfg = build_config(&rules, &table, None, &options, 1, bankroll, false).unwrap();
+        cfg.params.n_segments = 1;
+        let cards = pack_ordering(&ordering, cfg.params.stride_words as usize);
+        let segment = GpuSegment {
+            n_orderings: 1,
+            round_budget: 1,
+            decks_num: cfg.params.init_decks_num,
+            decks_den: cfg.params.init_decks_den,
+            ..Default::default()
+        };
+        let (records, statuses) = run_wave(
+            gpu,
+            &cfg.params,
+            &cards,
+            &[segment],
+            &cfg.table_words,
+            &cfg.deviations,
+            1,
+        )
+        .unwrap();
+        assert_eq!(statuses[0].flags & (F_EXHAUSTED | F_GUARD), 0);
+        assert_eq!(statuses[0].rounds_played, 1);
+        assert_eq!(statuses[0].out_next, consumed);
+        assert_eq!((records[0] & (1 << 12)) != 0, doubled);
+        let mut stats = SimStats::new();
+        super::RoundReplayer {
+            rules: &rules,
+            n_players: 1,
+            initial_bankroll: bankroll,
+            counting: false,
+        }
+        .replay_round(&mut stats, &records);
+        assert_eq!(stats.bet_sum, 10.0);
+        assert_eq!(stats.net_sum, expected_net);
+    }
+}
+
+#[test]
 fn gpu_matches_cpu_counting_single_deck() {
     if !gpu_available() {
         return;

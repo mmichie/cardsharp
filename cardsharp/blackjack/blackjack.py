@@ -1071,7 +1071,7 @@ def main():
         "exact (~1-5min, dynamic dealer probs), combinatorial (~1-10min, matches WoO)",
     )
     parser.add_argument("--min_bet", type=int, default=10, help="Minimum bet amount")
-    parser.add_argument("--max_bet", type=int, default=1000, help="Maximum bet amount")
+    parser.add_argument("--max_bet", type=int, default=1000, help="Maximum opening wager")
     parser.add_argument(
         "--bankroll", type=int, default=1000, help="Initial player bankroll/money"
     )

@@ -232,7 +232,7 @@ fn run_shard_with_observations(
         batch.always_insure,
     );
     if let Some(config) = martingale {
-        decider = decider.with_martingale(config, batch.n_players, rules.max_bet);
+        decider = decider.with_martingale(config, batch.n_players);
     }
     for i in 0..rounds {
         let remaining_before = shoe.cards_remaining();
@@ -626,7 +626,7 @@ pub fn play_card_stream(
         always_insure,
     );
     if let Some(config) = martingale {
-        decider = decider.with_martingale(config, n_players, rules.max_bet);
+        decider = decider.with_martingale(config, n_players);
     }
     let mut records = Vec::new();
 

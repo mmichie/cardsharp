@@ -139,6 +139,20 @@ def test_verifier_initialization(verifier, mock_recorder, rules):
     assert verifier.rules == rules
 
 
+def test_bet_size_verification_limits_opening_wagers(verifier, mock_recorder, rules):
+    player = MagicMock(id="seat-1")
+    player.current_hand.bet = rules.max_bet
+    opening = MagicMock(details={"player_id": player.id, "amount": rules.max_bet})
+    doubled = MagicMock(details={"player_id": player.id, "action": "DOUBLE"})
+    doubled.prev_state.players = [player]
+    records = {"PLAYER_BET": [opening], "PLAYER_ACTION": [doubled]}
+    mock_recorder.get_transitions_by_action.side_effect = records.__getitem__
+
+    assert verifier.verify_bet_sizes().passed
+    opening.details["amount"] += 1
+    assert not verifier.verify_bet_sizes().passed
+
+
 def test_verifier_verify_all(verifier):
     """Test that verify_all runs all verification checks."""
     # Create mock methods for all verification checks

@@ -121,6 +121,7 @@ pub struct Rules {
     pub dealer_peek: bool,
     pub num_decks: u32,
     pub min_bet: f64,
+    /// Maximum opening wager. Splits and doubles post additional stakes.
     pub max_bet: f64,
     pub max_splits: u32,
     pub insurance_payout: f64,

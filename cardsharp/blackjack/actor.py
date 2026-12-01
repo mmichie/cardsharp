@@ -109,10 +109,10 @@ class Player(SimplePlayer):
         # Only do more expensive checks if we have exactly 2 cards
         if cards_len == 2:
             # Check for double down - common action, check first
-            if self.game.rules.can_double_down(self.current_hand):
-                doubled_bet = self.bets[self.current_hand_index] * 2
-                if doubled_bet <= self.game.rules.max_bet:
-                    valid.append(Action.DOUBLE)
+            if self.game.rules.can_double_down(self.current_hand) and self.can_afford(
+                self.bets[self.current_hand_index]
+            ):
+                valid.append(Action.DOUBLE)
 
             # Check for split - less common
             if self.current_hand.can_split and self.game.rules.can_split(
@@ -218,16 +218,9 @@ class Player(SimplePlayer):
 
         bet_for_current_hand = self.bets[self.current_hand_index]
 
-        # Check insufficient funds first
         if bet_for_current_hand > self.money:
             raise InsufficientFundsError(
                 f"{self.name} does not have enough money to double down."
-            )
-
-        doubled_bet = bet_for_current_hand * 2
-        if doubled_bet > self.game.rules.max_bet:
-            raise TableLimitError(
-                f"Doubled bet would exceed table maximum of {self.game.rules.max_bet}"
             )
 
         if self.is_busted():

@@ -79,7 +79,6 @@ pub(crate) struct MartingaleConfig {
 struct Martingale {
     config: MartingaleConfig,
     next_bets: Vec<f64>,
-    table_max: f64,
 }
 
 /// The batch decider: strategy chart lookups, optionally with Hi-Lo
@@ -103,16 +102,10 @@ impl<'a> TableDecider<'a> {
         }
     }
 
-    pub(crate) fn with_martingale(
-        mut self,
-        config: MartingaleConfig,
-        seats: usize,
-        table_max: f64,
-    ) -> Self {
+    pub(crate) fn with_martingale(mut self, config: MartingaleConfig, seats: usize) -> Self {
         self.martingale = Some(Martingale {
             config,
             next_bets: vec![config.initial_bet; seats],
-            table_max,
         });
         self
     }
@@ -168,16 +161,6 @@ impl Decider for TableDecider<'_> {
             && let Some(action) = c.decide_deviation(hand, dealer_up)
         {
             return action;
-        }
-        if let Some(martingale) = &self.martingale
-            && valid.double
-            && 2.0 * players[seat].bets[hand_index] > martingale.table_max
-        {
-            let valid = ValidActions {
-                double: false,
-                ..*valid
-            };
-            return self.table.decide(hand, dealer_up, &valid);
         }
         self.table.decide(hand, dealer_up, valid)
     }
@@ -664,9 +647,8 @@ fn valid_actions_state(player: &PlayerRound, hand_index: usize, rules: &Rules) -
 }
 
 /// Mirrors the `Player.valid_actions` property, which the early-surrender
-/// phase consults (it differs from the state-machine variant: no
-/// affordability checks, a table-limit check on doubles, no split-ace
-/// stand-only branch).
+/// phase consults. Split affordability and the split-ace stand-only
+/// branch are handled later by the main play phase.
 fn valid_actions_property(player: &PlayerRound, rules: &Rules) -> ValidActions {
     if player.hand_done[0] {
         return ValidActions::default();
@@ -680,11 +662,8 @@ fn valid_actions_property(player: &PlayerRound, rules: &Rules) -> ValidActions {
 
     let mut valid = ValidActions::hit_stand();
     if hand.len() == 2 {
-        if rules.can_double_down(hand) {
-            let doubled_bet = player.bets[0] * 2.0;
-            if doubled_bet <= rules.max_bet {
-                valid.double = true;
-            }
+        if rules.can_double_down(hand) && player.can_afford(player.bets[0]) {
+            valid.double = true;
         }
         if hand.is_rank_pair()
             && rules.can_split(hand)
