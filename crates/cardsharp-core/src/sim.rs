@@ -7,7 +7,9 @@
 
 use crate::card::Rank;
 use crate::counting::{Counter, CountingConfig};
-use crate::round::{Decider, PlayerRound, RoundConfig, RoundResult, TableDecider, play_round};
+use crate::round::{
+    Decider, MartingaleConfig, PlayerRound, RoundConfig, RoundResult, TableDecider, play_round,
+};
 use crate::rules::Rules;
 #[cfg(feature = "python")]
 use crate::shoe::{CardStream, ShuffleStyle};
@@ -55,6 +57,40 @@ fn validate_conditional_settlement(enabled: bool, variants: &[&Rules]) -> PyResu
         ));
     }
     Ok(())
+}
+
+#[cfg(feature = "python")]
+fn parse_martingale(
+    config: Option<(f64, Option<f64>)>,
+    counting: bool,
+    bankroll: f64,
+    rules: &Rules,
+) -> PyResult<Option<MartingaleConfig>> {
+    let Some((initial_bet, max_bet_override)) = config else {
+        return Ok(None);
+    };
+    if counting {
+        return Err(PyValueError::new_err(
+            "Martingale and counting cannot share a bet policy",
+        ));
+    }
+    if !initial_bet.is_finite()
+        || initial_bet < 0.0
+        || max_bet_override.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+    {
+        return Err(PyValueError::new_err(
+            "Martingale bets and caps must be finite and nonnegative",
+        ));
+    }
+    if !bankroll.is_finite() || bankroll < rules.min_bet {
+        return Err(PyValueError::new_err(
+            "Martingale bankroll must cover the table minimum",
+        ));
+    }
+    Ok(Some(MartingaleConfig {
+        initial_bet,
+        max_bet_override,
+    }))
 }
 
 /// Rounds per shard. Each shard runs against its own freshly shuffled
@@ -166,6 +202,7 @@ pub fn run_shard(
         per_deal,
         None,
         None,
+        None,
     )
 }
 
@@ -181,6 +218,7 @@ fn run_shard_with_observations(
     per_deal: bool,
     mut round_earnings: Option<&mut [f64]>,
     cv_deal_ev: Option<&[Option<f64>]>,
+    martingale: Option<MartingaleConfig>,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
     let rng = Xoshiro256PlusPlus::seed_from_u64(shard_seed);
     let mut shoe = Shoe::new(shoe_options.clone(), rng);
@@ -193,6 +231,9 @@ fn run_shard_with_observations(
         counting.map(|c| Counter::new(c.clone())),
         batch.always_insure,
     );
+    if let Some(config) = martingale {
+        decider = decider.with_martingale(config, batch.n_players, rules.max_bet);
+    }
     for i in 0..rounds {
         let remaining_before = shoe.cards_remaining();
         let players: Vec<PlayerRound> = (0..batch.n_players)
@@ -235,9 +276,11 @@ fn run_shard_with_observations(
 /// on the same 1000-cell grid. Missing cells contain 255.
 /// An optional `cv_deal_ev` of 1000 solver EVs tracks one bet-weighted
 /// control-variate observation per round, including at multi-seat tables.
+/// `martingale` supplies (opening bet, optional wager cap) and plays one
+/// continuous table so betting progression carries across the full batch.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false, composition_table = None, cv_deal_ev = None))]
+#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false, composition_table = None, cv_deal_ev = None, martingale = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_batch<'py>(
     py: Python<'py>,
@@ -257,6 +300,7 @@ pub fn simulate_batch<'py>(
     collect_earnings: bool,
     composition_table: Option<&[u8]>,
     cv_deal_ev: Option<Vec<Option<f64>>>,
+    martingale: Option<(f64, Option<f64>)>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -275,6 +319,7 @@ pub fn simulate_batch<'py>(
         )));
     }
     validate_conditional_settlement(conditional_settlement, &[&rules])?;
+    let martingale = parse_martingale(martingale, counting.is_some(), initial_bankroll, &rules)?;
     let table = parse_table(table, composition_table)?;
     let rules: Rules = rules.clone();
     let counting: Option<CountingConfig> = counting.map(|c| c.clone());
@@ -320,6 +365,7 @@ pub fn simulate_batch<'py>(
                 per_deal,
                 round_earnings.as_deref_mut(),
                 cv_deal_ev.as_deref(),
+                martingale,
             )
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -359,6 +405,7 @@ pub fn run_batch_cpu(
         per_deal,
         None,
         None,
+        None,
     )
 }
 
@@ -375,7 +422,26 @@ fn run_batch_cpu_with_observations(
     per_deal: bool,
     round_earnings: Option<&mut [f64]>,
     cv_deal_ev: Option<&[Option<f64>]>,
+    martingale: Option<MartingaleConfig>,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
+    if martingale.is_some() {
+        // Each wager depends on the last realized result. Keep a single
+        // table and the first shard's seed, independently of thread count.
+        let mut seed_state = seed;
+        return run_shard_with_observations(
+            rules,
+            table,
+            batch,
+            counting,
+            shoe_options,
+            n_rounds,
+            splitmix64(&mut seed_state),
+            per_deal,
+            round_earnings,
+            cv_deal_ev,
+            martingale,
+        );
+    }
     let shards = shard_layout(n_rounds, seed);
     type ShardOut = (SimStats, Option<PerDealTable>);
     let run_all = || -> Result<Vec<ShardOut>, crate::shoe::OutOfCards> {
@@ -391,6 +457,7 @@ fn run_batch_cpu_with_observations(
                 per_deal,
                 earnings,
                 cv_deal_ev,
+                None,
             )
         };
         if let Some(earnings) = round_earnings.filter(|values| !values.is_empty()) {
@@ -525,7 +592,7 @@ pub struct RoundRecord {
 /// pre-loaded `Shoe` and asserts the records match.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, cards, n_players = 1, initial_bankroll = 1000.0, always_insure = false, max_rounds = None, counting = None, conditional_settlement = false, composition_table = None))]
+#[pyo3(signature = (rules, table, cards, n_players = 1, initial_bankroll = 1000.0, always_insure = false, max_rounds = None, counting = None, conditional_settlement = false, composition_table = None, martingale = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn play_card_stream(
     rules: PyRef<'_, Rules>,
@@ -538,11 +605,13 @@ pub fn play_card_stream(
     counting: Option<PyRef<'_, CountingConfig>>,
     conditional_settlement: bool,
     composition_table: Option<&[u8]>,
+    martingale: Option<(f64, Option<f64>)>,
 ) -> PyResult<Vec<RoundRecord>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
     }
     validate_conditional_settlement(conditional_settlement, &[&rules])?;
+    let martingale = parse_martingale(martingale, counting.is_some(), initial_bankroll, &rules)?;
     let table = parse_table(table, composition_table)?;
     let rules: Rules = rules.clone();
     let cfg = RoundConfig {
@@ -556,6 +625,9 @@ pub fn play_card_stream(
         counting.map(|c| Counter::new(c.clone())),
         always_insure,
     );
+    if let Some(config) = martingale {
+        decider = decider.with_martingale(config, n_players, rules.max_bet);
+    }
     let mut records = Vec::new();
 
     loop {

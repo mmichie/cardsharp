@@ -104,6 +104,7 @@ def simulate_batch(
     collect_earnings: bool = False,
     composition_table: bytes | None = None,
     cv_deal_ev: list[float | None] | None = None,
+    martingale: tuple[float, float | None] | None = None,
 ) -> dict: ...
 
 # True when the extension was compiled with the gpu feature; runtime
@@ -149,6 +150,7 @@ def play_card_stream(
     counting: CountingConfig | None = None,
     conditional_settlement: bool = False,
     composition_table: bytes | None = None,
+    martingale: tuple[float, float | None] | None = None,
 ) -> list[RoundRecord]: ...
 def trace_shoe(
     num_decks: int,

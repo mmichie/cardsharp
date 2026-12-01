@@ -32,6 +32,7 @@ from cardsharp.blackjack.action import Action
 from cardsharp.common.io_interface import DummyIOInterface
 from cardsharp.blackjack.constants import get_blackjack_value
 from cardsharp.blackjack.decision_logger import decision_logger, DecisionContext
+from cardsharp.blackjack.strategy import MartingaleStrategy
 import logging
 
 
@@ -104,9 +105,13 @@ class PlacingBetsState(GameState):
         """
         Handles the player bets and changes the game state to DealingState.
         """
-        for player in game.players:
+        for seat, player in enumerate(game.players):
             # Get bet amount from strategy
-            if hasattr(player, 'strategy') and player.strategy:
+            if isinstance(getattr(player, "strategy", None), MartingaleStrategy):
+                bet_amount = player.strategy.get_bet_amount(
+                    game._min_bet, game._max_bet, player.money, seat=seat
+                )
+            elif hasattr(player, 'strategy') and player.strategy:
                 bet_amount = player.strategy.get_bet_amount(
                     game._min_bet,
                     game._max_bet,
@@ -423,7 +428,12 @@ class PlayersTurnState(GameState):
         if not has_doubled and len(hand.cards) == 2:
             # Check double down based on game rules and hand value
             if not is_split_ace and game.rules.can_double_down(hand):
-                if player.can_afford(player.bets[hand_index]):
+                bet = player.bets[hand_index]
+                # Martingale can reach the opening table limit as bets rise.
+                if player.can_afford(bet) and (
+                    not isinstance(getattr(player, "strategy", None), MartingaleStrategy)
+                    or 2 * bet <= game._max_bet
+                ):
                     valid_actions.append(Action.DOUBLE)
 
             # Check split
@@ -596,6 +606,13 @@ class EndRoundState(GameState):
         # Close the round on the shoe so between-round shuffling (and any
         # out-of-round dealing by other callers) behaves correctly.
         game.shoe.end_round()
+        for seat, player in enumerate(game.players):
+            if isinstance(getattr(player, "strategy", None), MartingaleStrategy):
+                player.strategy.record_outcome(
+                    player.money - player._opening_money,
+                    player.initial_bets,
+                    seat=seat,
+                )
 
         # Check if cut card was reached and we need to reshuffle
         if game.shoe.is_cut_card_reached():

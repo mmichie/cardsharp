@@ -20,6 +20,7 @@ from cardsharp.blackjack.stats import SimulationStats
 from cardsharp.blackjack.strategy import (
     BasicStrategy,
     CountingStrategy,
+    MartingaleStrategy,
     SolverStrategy,
 )
 from cardsharp.fastsim.encoding import (
@@ -68,8 +69,7 @@ def strategy_is_encodable(strategy) -> bool:
     The CPU core accepts BasicStrategy and SolverStrategy tables, including
     the solver's optional opening-deal choices. CountingStrategy also
     passes a CountingConfig (Hi-Lo count, bet ramp, Illustrious 18 deviations).
-    MartingaleStrategy and other bet-progression or custom strategies
-    must run on the reference engine.
+    MartingaleStrategy uses settled per-seat wagers on the CPU core.
     """
     if type(strategy) is BasicStrategy:
         return True
@@ -77,12 +77,20 @@ def strategy_is_encodable(strategy) -> bool:
         return True
     if type(strategy) is CountingStrategy:
         return True
+    if type(strategy) is MartingaleStrategy:
+        return True
     return False
 
 
 def _composition_kwargs(strategy, name="composition_table"):
     table = encode_composition_table(strategy)
     return {name: table} if table is not None else {}
+
+
+def _batch_strategy_kwargs(strategy):
+    if type(strategy) is MartingaleStrategy:
+        return {"martingale": (strategy.initial_bet, strategy.max_bet_override)}
+    return _composition_kwargs(strategy)
 
 
 def resolve_engine(
@@ -120,6 +128,8 @@ def resolve_engine(
         blockers.append(f"unknown shuffle_type '{shuffle_type}'")
 
     if requested == "gpu":
+        if type(strategy) is MartingaleStrategy:
+            blockers.append("Martingale requires the CPU core")
         if getattr(strategy, "cd_table", None) is not None:
             blockers.append("composition-dependent strategy requires the CPU core")
         if needs_per_round:
@@ -169,7 +179,8 @@ def run_fast_batch(
 
     ``threads`` = 0 uses all cores; the result is bit-identical for a
     given seed regardless of thread count (the core shards the batch
-    deterministically and merges in shard order).
+    deterministically and merges in shard order). Martingale runs on one
+    continuous table so each wager can depend on the previous result.
 
     ``conditional_settlement`` records each round's exact expected net
     over the dealer's draw distribution (Rao-Blackwellization) instead
@@ -199,6 +210,8 @@ def run_fast_batch(
         raise RuntimeError("composition-dependent strategy requires the CPU core")
     if use_gpu and cv_deal_ev is not None:
         raise RuntimeError("control variates require the CPU core")
+    if use_gpu and type(strategy) is MartingaleStrategy:
+        raise RuntimeError("Martingale requires the CPU core")
     common = dict(
         seed=seed % (2**64),
         n_players=n_players,
@@ -218,7 +231,7 @@ def run_fast_batch(
                 f"--engine gpu is unavailable for this configuration: {e}"
             ) from e
     else:
-        options = _composition_kwargs(strategy)
+        options = _batch_strategy_kwargs(strategy)
         if round_earnings is not None:
             options["collect_earnings"] = True
         if cv_deal_ev is not None:
@@ -277,7 +290,7 @@ def run_fast_per_deal(
         conditional_settlement=conditional_settlement,
         per_deal=True,
         **earnings_option,
-        **_composition_kwargs(strategy),
+        **_batch_strategy_kwargs(strategy),
     )
     if round_earnings is not None:
         round_earnings.extend(report.pop("round_earnings"))
@@ -396,6 +409,8 @@ def run_fast_paired(
     """
     if type(strategy_a) is CountingStrategy or type(strategy_b) is CountingStrategy:
         raise ValueError("CRN comparison does not support counting strategies")
+    if type(strategy_a) is MartingaleStrategy or type(strategy_b) is MartingaleStrategy:
+        raise ValueError("CRN comparison does not support Martingale progression")
     report = cardsharp_core.simulate_paired(
         make_core_rules(rules_a),
         encode_strategy_table(strategy_a, rules_a),

@@ -61,6 +61,7 @@ class Player(SimplePlayer):
                 f"{self.name} must have a valid strategy or IOInterface."
             )
         self.strategy = strategy
+        self._opening_money = initial_money
         self.game = None
         self.bets = []
         self.original_bets = []  # Pre-double/split bet per hand (for OBO rule)
@@ -284,6 +285,7 @@ class Player(SimplePlayer):
                 f"Bet would exceed table maximum of {self.game.rules.max_bet}"
             )
 
+        self._opening_money = self.money
         self.money -= amount
         self.bets = [amount]
         self.original_bets = [amount]

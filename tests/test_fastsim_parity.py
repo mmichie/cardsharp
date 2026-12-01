@@ -32,6 +32,7 @@ from cardsharp.blackjack.rules import Rules  # noqa: E402
 from cardsharp.blackjack.strategy import (  # noqa: E402
     BasicStrategy,
     CountingStrategy,
+    MartingaleStrategy,
     SolverStrategy,
 )
 from cardsharp.common.card import Card, Rank, Suit  # noqa: E402
@@ -520,6 +521,99 @@ def test_solver_composition_parity(cards, actions, net, consumed, monkeypatch):
     assert python_actions == [action for hand in actions for action in hand]
     assert record.players[0].net == net
     assert record.cards_consumed == consumed
+
+
+def test_martingale_progresses_independent_seats_after_settlement(monkeypatch):
+    # Seat 0 doubles and loses, loses again, pushes, then wins.
+    # Seat 1 wins, loses, wins, then loses.
+    cards = [
+        5,
+        10,
+        10,
+        6,
+        9,
+        8,
+        6,
+        10,
+        10,
+        10,
+        7,
+        7,
+        8,
+        10,
+        10,
+        10,
+        8,
+        9,
+        8,
+        10,
+        10,
+        10,
+        9,
+        7,
+        8,
+        10,
+        10,
+        10,
+        7,
+        8,
+        8,
+    ]
+    rules = make_rules(allow_surrender=False)
+    strategy = MartingaleStrategy()
+    outcomes = []
+    settle = strategy.record_outcome
+
+    def record_outcome(net, opening_bet, *, seat):
+        outcomes.append((seat, opening_bet, net))
+        settle(net, opening_bet, seat=seat)
+
+    monkeypatch.setattr(strategy, "record_outcome", record_outcome)
+    python_rounds = python_stream(rules, strategy, cards + [10] * 6, n_players=2)
+    rust_rounds = cardsharp_core.play_card_stream(
+        make_core_rules(rules),
+        encode_strategy_table(strategy, rules),
+        bytes(cards),
+        n_players=2,
+        martingale=(10, None),
+    )
+    assert len(python_rounds) == len(rust_rounds) == 5
+    assert [
+        [player.initial_bet for player in record.players] for record in rust_rounds
+    ] == [
+        [10, 10],
+        [20, 10],
+        [40, 20],
+        [40, 10],
+        [10, 20],
+    ]
+    assert rust_rounds[0].players[0].actions == [["double"]]
+    assert rust_rounds[0].players[0].net == -20
+    assert outcomes == [
+        (seat, player.initial_bet, player.net)
+        for record in rust_rounds
+        for seat, player in enumerate(record.players)
+    ]
+    assert [record.cards_consumed for record in rust_rounds] == [
+        record["consumed"] for record in python_rounds
+    ]
+
+
+def test_martingale_respects_table_maximum_when_the_bet_reaches_it():
+    cards = [10, 10, 7, 8, 10, 10, 7, 8, 5, 10, 6, 8, 9]
+    rules = make_rules(max_bet=30, allow_surrender=False)
+    strategy = MartingaleStrategy(max_bet_override=100)
+    python_rounds = python_stream(rules, strategy, cards + [10] * 3)
+    rust_rounds = cardsharp_core.play_card_stream(
+        make_core_rules(rules),
+        encode_strategy_table(strategy, rules),
+        bytes(cards),
+        martingale=(10, 100),
+    )
+    assert [r["initial"] for r in python_rounds] == [10, 20, 30]
+    assert [r.players[0].initial_bet for r in rust_rounds] == [10, 20, 30]
+    assert rust_rounds[-1].players[0].actions == [["hit", "stand"]]
+    assert rust_rounds[-1].players[0].net == python_rounds[-1]["net"] == 30
 
 
 @pytest.mark.parametrize("resplit_aces,expected_hands", [(False, 2), (True, 3)])

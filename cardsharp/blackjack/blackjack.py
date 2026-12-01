@@ -1414,8 +1414,8 @@ def main():
             total_bets = fast_stats.total_bet_sum
             if graph is not None:
                 graph.plot_earnings(round_earnings)
-        elif args.single_cpu:
-            # Initialize shoe once for single CPU mode
+        elif args.single_cpu or isinstance(strategy, MartingaleStrategy):
+            # Keep one table so Martingale carries bets from round to round.
             shoe = Shoe(
                 num_decks=rules.num_decks,
                 penetration=rules.penetration,

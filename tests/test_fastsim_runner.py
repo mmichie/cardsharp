@@ -15,6 +15,7 @@ os.environ["BLACKJACK_DISABLE_LOGGING"] = "1"
 from cardsharp.blackjack.decision_logger import decision_logger  # noqa: E402
 from cardsharp.blackjack.rules import Rules  # noqa: E402
 from cardsharp.blackjack.strategy import (  # noqa: E402
+    AggressiveStrategy,
     BasicStrategy,
     CountingStrategy,
     MartingaleStrategy,
@@ -140,11 +141,26 @@ def test_counting_strategy_is_encodable():
     assert strategy_is_encodable(CountingStrategy(num_decks=6))
 
 
-def test_martingale_strategy_is_not_encodable():
-    assert not strategy_is_encodable(MartingaleStrategy())
-    choice = resolve_engine(make_rules(), MartingaleStrategy(), requested="auto")
-    assert not choice.use_core
-    assert "not table-encodable" in choice.reason
+@needs_core
+def test_martingale_runs_on_the_cpu_core():
+    strategy = MartingaleStrategy()
+    assert strategy_is_encodable(strategy)
+    assert resolve_engine(make_rules(), strategy).use_core
+    with pytest.raises(RuntimeError, match="Martingale requires the CPU core"):
+        resolve_engine(make_rules(), strategy, requested="gpu")
+
+
+@needs_core
+def test_seeded_martingale_is_identical_across_thread_counts():
+    rules = make_rules(max_bet=160)
+    rounds = 251_000  # Beyond a normal Rust shard boundary.
+    options = dict(seed=45, n_players=2, needs_per_round=True, engine="fast")
+    single = simulate(rules, MartingaleStrategy(), rounds, threads=1, **options)
+    parallel = simulate(rules, MartingaleStrategy(), rounds, threads=2, **options)
+    assert single.stats.report() == parallel.stats.report()
+    assert single.round_earnings == parallel.round_earnings
+    assert single.stats.n_rounds == rounds
+    assert single.stats.bet_M2 > 0
 
 
 @needs_core
@@ -223,7 +239,7 @@ def test_unknown_shuffle_type_falls_back():
 
 def test_requested_fast_raises_with_blockers():
     with pytest.raises(RuntimeError, match="not table-encodable"):
-        resolve_engine(make_rules(), MartingaleStrategy(), requested="fast")
+        resolve_engine(make_rules(), AggressiveStrategy(), requested="fast")
 
 
 def test_simulate_python_fallback_produces_stats():

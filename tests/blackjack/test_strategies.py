@@ -112,11 +112,7 @@ class TestMartingaleBetting:
 
     def test_double_after_loss(self):
         s = MartingaleStrategy(initial_bet=10)
-        p = _make_player([_card(Rank.TEN), _card(Rank.SEVEN)])
-        p.money = 990  # lost 10
-        s.last_money = 1000
-        s.last_bet = 10
-        s.decide_action(p, _card(Rank.FIVE))
+        s.record_outcome(-10, 10)
         assert s.current_bet == 20
         assert s.consecutive_losses == 1
 
@@ -124,11 +120,7 @@ class TestMartingaleBetting:
         s = MartingaleStrategy(initial_bet=10)
         s.current_bet = 40
         s.consecutive_losses = 2
-        p = _make_player([_card(Rank.TEN), _card(Rank.SEVEN)])
-        p.money = 1040  # won
-        s.last_money = 1000
-        s.last_bet = 40
-        s.decide_action(p, _card(Rank.FIVE))
+        s.record_outcome(40, 40)
         assert s.current_bet == 10
         assert s.consecutive_losses == 0
 
@@ -159,12 +151,7 @@ class TestMartingaleBetting:
         s = MartingaleStrategy(initial_bet=10)
         s.current_bet = 20
         s.consecutive_losses = 1
-        p = _make_player([_card(Rank.TEN), _card(Rank.SEVEN)])
-        p.money = 1000
-        s.last_money = 1000
-        s.last_bet = 20
-        s.decide_action(p, _card(Rank.FIVE))
-        # Small loss (< half bet) doesn't trigger double
+        s.record_outcome(0, 20)
         assert s.current_bet == 20
 
 

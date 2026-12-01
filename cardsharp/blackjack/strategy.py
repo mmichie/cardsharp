@@ -520,35 +520,35 @@ class MartingaleStrategy(BasicStrategy):
         self.current_bet = initial_bet
         self.max_bet_override = max_bet_override
         self.consecutive_losses = 0
-        self.last_money = 1000
-        self.last_bet = initial_bet
+        self._other_seat_bets = {}
 
-    def decide_action(self, player, dealer_up_card: Card, game=None) -> Action:
-        if hasattr(player, 'money'):
-            money_change = player.money - self.last_money
+    def get_bet_amount(
+        self, min_bet: float, max_bet: float, player_money: float, *, seat: int = 0
+    ) -> float:
+        if self.max_bet_override is not None:
+            max_bet = min(max_bet, self.max_bet_override)
+        target = (
+            self.current_bet
+            if seat == 0
+            else self._other_seat_bets.get(seat, self.initial_bet)
+        )
+        return max(min_bet, min(target, max_bet, player_money))
 
-            if money_change > 0:
-                self.current_bet = self.initial_bet
-                self.consecutive_losses = 0
-            elif money_change < -self.last_bet / 2:
-                self.consecutive_losses += 1
-                self.current_bet = self.current_bet * 2
-
-            self.last_money = player.money
-
-        return super().decide_action(player, dealer_up_card, game)
-
-    def get_bet_amount(self, min_bet: float, max_bet: float, player_money: float) -> float:
-        """Martingale: double bet after loss, reset to initial after win."""
-        effective_max = self.max_bet_override if self.max_bet_override is not None else max_bet
-        bet = max(min_bet, min(self.current_bet, effective_max, player_money))
-        self.last_bet = bet
-        self.last_money = player_money - bet
-        return bet
+    def record_outcome(self, net: float, opening_bet: float, *, seat: int = 0):
+        """Double the opening bet on a loss, reset on a win, hold on a push."""
+        if net == 0 or opening_bet == 0:
+            return
+        next_bet = self.initial_bet if net > 0 else opening_bet * 2
+        if seat == 0:
+            self.current_bet = next_bet
+            self.consecutive_losses = 0 if net > 0 else self.consecutive_losses + 1
+        else:
+            self._other_seat_bets[seat] = next_bet
 
     def reset_bet(self):
         self.current_bet = self.initial_bet
         self.consecutive_losses = 0
+        self._other_seat_bets.clear()
 
 
 class AggressiveStrategy(BasicStrategy):

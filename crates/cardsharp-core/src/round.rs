@@ -65,6 +65,21 @@ pub trait Decider {
 
     /// Between-rounds hook (reshuffle detection for the counter).
     fn finish_round(&mut self, _remaining_before: usize, _remaining_after: usize) {}
+
+    /// Observe the final balances after all wagers have settled.
+    fn settled(&mut self, _players: &[PlayerRound]) {}
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MartingaleConfig {
+    pub initial_bet: f64,
+    pub max_bet_override: Option<f64>,
+}
+
+struct Martingale {
+    config: MartingaleConfig,
+    next_bets: Vec<f64>,
+    table_max: f64,
 }
 
 /// The batch decider: strategy chart lookups, optionally with Hi-Lo
@@ -75,6 +90,7 @@ pub struct TableDecider<'a> {
     table: &'a StrategyTable,
     counter: Option<Counter>,
     always_insure: bool,
+    martingale: Option<Martingale>,
 }
 
 impl<'a> TableDecider<'a> {
@@ -83,7 +99,22 @@ impl<'a> TableDecider<'a> {
             table,
             counter,
             always_insure,
+            martingale: None,
         }
+    }
+
+    pub(crate) fn with_martingale(
+        mut self,
+        config: MartingaleConfig,
+        seats: usize,
+        table_max: f64,
+    ) -> Self {
+        self.martingale = Some(Martingale {
+            config,
+            next_bets: vec![config.initial_bet; seats],
+            table_max,
+        });
+        self
     }
 }
 
@@ -94,7 +125,15 @@ impl Decider for TableDecider<'_> {
         }
     }
 
-    fn bet(&mut self, _seat: usize, rules: &Rules, money: f64) -> f64 {
+    fn bet(&mut self, seat: usize, rules: &Rules, money: f64) -> f64 {
+        if let Some(martingale) = &self.martingale {
+            let cap = martingale.config.max_bet_override.unwrap_or(rules.max_bet);
+            return martingale.next_bets[seat]
+                .min(cap)
+                .min(rules.max_bet)
+                .min(money)
+                .max(rules.min_bet);
+        }
         match self.counter.as_ref() {
             Some(c) => c.bet_amount(rules.min_bet, rules.max_bet, money),
             None => rules.min_bet,
@@ -130,7 +169,33 @@ impl Decider for TableDecider<'_> {
         {
             return action;
         }
+        if let Some(martingale) = &self.martingale
+            && valid.double
+            && 2.0 * players[seat].bets[hand_index] > martingale.table_max
+        {
+            let valid = ValidActions {
+                double: false,
+                ..*valid
+            };
+            return self.table.decide(hand, dealer_up, &valid);
+        }
         self.table.decide(hand, dealer_up, valid)
+    }
+
+    fn settled(&mut self, players: &[PlayerRound]) {
+        if let Some(martingale) = self.martingale.as_mut() {
+            for (next_bet, player) in martingale.next_bets.iter_mut().zip(players) {
+                if player.initial_bets == 0.0 {
+                    continue;
+                }
+                let net = player.net();
+                if net > 0.0 {
+                    *next_bet = martingale.config.initial_bet;
+                } else if net < 0.0 {
+                    *next_bet = 2.0 * player.initial_bets;
+                }
+            }
+        }
     }
 
     fn finish_round(&mut self, remaining_before: usize, remaining_after: usize) {
@@ -422,6 +487,7 @@ pub fn play_round<S: DealSource, D: Decider>(
     handle_payouts(&mut players, &dealer, rules);
 
     shoe.end_round();
+    decider.settled(&players);
 
     // Use the realized net when the conditional distribution is unavailable
     // or when no unsettled payout depends on the dealer's draws.
