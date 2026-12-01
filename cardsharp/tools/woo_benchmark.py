@@ -17,9 +17,9 @@ simulator plays table-achievable strategy, so it lands slightly above
 both: ~+6 bp at 1-2 decks, ~+1.5 bp at 6 decks (the achievability gap
 dilutes with deck count).
 
-With --engine fast the Rust core plays the PURE TABLE strategy
-(SolverStrategy without the ev_table: composition-dependent first
-decisions are not table-encodable). The natural reference is then
+With --engine fast this benchmark uses the PURE TABLE strategy
+(SolverStrategy without the ev_table) for comparison with prior runs.
+The natural reference is then
 strategy_house_edge(sol, rules), which prices table FIRST decisions but
 embeds optimal composition-dependent continuations (see its docstring
 caveat), so sim-table isolates the post-first-decision continuation

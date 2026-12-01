@@ -25,6 +25,7 @@ from cardsharp.blackjack.strategy import (
 from cardsharp.fastsim.encoding import (
     CORE_AVAILABLE,
     cardsharp_core,
+    encode_composition_table,
     encode_counting_config,
     encode_strategy_table,
     make_core_rules,
@@ -63,19 +64,24 @@ class SimulationRun:
 def strategy_is_encodable(strategy) -> bool:
     """True if the core can reproduce this strategy exactly.
 
-    Tables cover BasicStrategy and the non-composition-dependent
-    SolverStrategy; CountingStrategy additionally crosses as a
-    CountingConfig (Hi-Lo count, bet ramp, Illustrious 18 deviations).
+    The CPU core accepts BasicStrategy and SolverStrategy tables, including
+    the solver's optional opening-deal choices. CountingStrategy also
+    passes a CountingConfig (Hi-Lo count, bet ramp, Illustrious 18 deviations).
     MartingaleStrategy and other bet-progression or custom strategies
     must run on the reference engine.
     """
     if type(strategy) is BasicStrategy:
         return True
-    if type(strategy) is SolverStrategy and strategy.cd_table is None:
+    if type(strategy) is SolverStrategy:
         return True
     if type(strategy) is CountingStrategy:
         return True
     return False
+
+
+def _composition_kwargs(strategy, name="composition_table"):
+    table = encode_composition_table(strategy)
+    return {name: table} if table is not None else {}
 
 
 def resolve_engine(
@@ -118,6 +124,8 @@ def resolve_engine(
         blockers.append(f"unknown shuffle_type '{shuffle_type}'")
 
     if requested == "gpu":
+        if getattr(strategy, "cd_table", None) is not None:
+            blockers.append("composition-dependent strategy requires the CPU core")
         if needs_per_round:
             blockers.append("per-round output (--vis) requires the CPU core")
         if needs_cv:
@@ -191,6 +199,8 @@ def run_fast_batch(
         )
     if use_gpu and round_earnings is not None:
         raise ValueError("per-round output requires the CPU core")
+    if use_gpu and getattr(strategy, "cd_table", None) is not None:
+        raise RuntimeError("composition-dependent strategy requires the CPU core")
     common = dict(
         seed=seed % (2**64),
         n_players=n_players,
@@ -220,6 +230,7 @@ def run_fast_batch(
             conditional_settlement=conditional_settlement,
             **common,
             **earnings_option,
+            **_composition_kwargs(strategy),
         )
     if round_earnings is not None:
         round_earnings.extend(report.pop("round_earnings"))
@@ -267,6 +278,7 @@ def run_fast_per_deal(
         conditional_settlement=conditional_settlement,
         per_deal=True,
         **earnings_option,
+        **_composition_kwargs(strategy),
     )
     if round_earnings is not None:
         round_earnings.extend(report.pop("round_earnings"))
@@ -390,6 +402,8 @@ def run_fast_paired(
         initial_bankroll=initial_bankroll,
         threads=threads,
         conditional_settlement=conditional_settlement,
+        **_composition_kwargs(strategy_a, "composition_table_a"),
+        **_composition_kwargs(strategy_b, "composition_table_b"),
     )
     return (
         SimulationStats.from_dict(report["a"]),

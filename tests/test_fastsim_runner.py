@@ -278,7 +278,7 @@ def test_cli_vis_plots_the_same_seeded_fast_simulation(monkeypatch, capsys):
 
 
 @needs_core
-def test_solver_strategy_without_ev_table_is_encodable():
+def test_solver_strategy_with_and_without_ev_table_runs_on_cpu():
     from cardsharp.blackjack.solver import solve
     from cardsharp.blackjack.strategy import SolverStrategy
 
@@ -290,7 +290,14 @@ def test_solver_strategy_without_ev_table_is_encodable():
     assert run.engine == "fast"
 
     cd_strategy = SolverStrategy(sol, use_ev_table=True)
-    assert not strategy_is_encodable(cd_strategy)
+    assert strategy_is_encodable(cd_strategy)
+    cd_run = simulate(rules, cd_strategy, num_rounds=20_000, seed=3, engine="fast")
+    assert cd_run.engine == "fast"
+    assert cd_run.stats.n_rounds == 20_000
+    with pytest.raises(
+        RuntimeError, match="composition-dependent strategy requires the CPU core"
+    ):
+        resolve_engine(rules, cd_strategy, requested="gpu")
 
 
 @needs_core

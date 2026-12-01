@@ -102,6 +102,7 @@ def simulate_batch(
     conditional_settlement: bool = False,
     per_deal: bool = False,
     collect_earnings: bool = False,
+    composition_table: bytes | None = None,
 ) -> dict: ...
 
 # True when the extension was compiled with the gpu feature; runtime
@@ -133,6 +134,8 @@ def simulate_paired(
     initial_bankroll: float = 10_000_000.0,
     threads: int = 0,
     conditional_settlement: bool = False,
+    composition_table_a: bytes | None = None,
+    composition_table_b: bytes | None = None,
 ) -> dict: ...
 def play_card_stream(
     rules: Rules,
@@ -144,6 +147,7 @@ def play_card_stream(
     max_rounds: int | None = None,
     counting: CountingConfig | None = None,
     conditional_settlement: bool = False,
+    composition_table: bytes | None = None,
 ) -> list[RoundRecord]: ...
 def trace_shoe(
     num_decks: int,

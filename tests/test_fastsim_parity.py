@@ -14,6 +14,7 @@ inputs, identical outcomes, edge cases thoroughly.
 import logging
 import os
 import random
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,16 +26,19 @@ cardsharp_core = pytest.importorskip(
 os.environ["BLACKJACK_DISABLE_LOGGING"] = "1"
 
 from cardsharp.blackjack.blackjack import play_game  # noqa: E402
+from cardsharp.blackjack.action import Action  # noqa: E402
 from cardsharp.blackjack.decision_logger import decision_logger  # noqa: E402
 from cardsharp.blackjack.rules import Rules  # noqa: E402
 from cardsharp.blackjack.strategy import (  # noqa: E402
     BasicStrategy,
     CountingStrategy,
+    SolverStrategy,
 )
 from cardsharp.common.card import Card, Rank, Suit  # noqa: E402
 from cardsharp.common.io_interface import DummyIOInterface  # noqa: E402
 from cardsharp.common.shoe import Shoe  # noqa: E402
 from cardsharp.fastsim import (  # noqa: E402
+    encode_composition_table,
     encode_counting_config,
     encode_strategy_table,
     make_core_rules,
@@ -112,6 +116,7 @@ def rust_stream(
         initial_bankroll=bankroll,
         always_insure=always_insure,
         counting=counting,
+        composition_table=encode_composition_table(strategy),
     )
     rounds = []
     for r in records:
@@ -451,6 +456,70 @@ def test_basic_strategy_soft_19_versus_six_depends_on_soft_17_rule():
             make_core_rules(rules), encode_strategy_table(strategy, rules), bytes(codes)
         )
         assert records[0].players[0].actions[0][0] == expected
+
+
+@pytest.mark.parametrize(
+    "cards, actions, net, consumed",
+    [
+        pytest.param(
+            [12, 4, 2, 10, 6, 10, 10, 10], [["hit", "stand"]], 10.0, 6, id="queen-two"
+        ),
+        pytest.param(
+            [8, 4, 4, 10, 6, 10, 10, 10], [["stand"]], -10.0, 5, id="eight-four"
+        ),
+        pytest.param(
+            [9, 4, 3, 10, 6, 10, 10, 10], [["stand"]], -10.0, 5, id="missing-cell"
+        ),
+        pytest.param(
+            [8, 6, 8, 10, 2, 10, 10, 10],
+            [["split", "hit", "stand"], ["stand"]],
+            20.0,
+            8,
+            id="split-hands",
+        ),
+        pytest.param(
+            [1, 6, 7, 10, 10, 10, 10, 10], [["stand"]], 10.0, 5, id="double-or-stand"
+        ),
+    ],
+)
+def test_solver_composition_parity(cards, actions, net, consumed, monkeypatch):
+    rules = make_rules(allow_surrender=False, allow_double_down=False)
+    source = SimpleNamespace(
+        strategy={
+            **{f"Hard{total}": ["S"] * 10 for total in (12, 18, 20)},
+            "Hard10": ["H"] * 10,
+        },
+        ev_table={
+            (2, 10, 4): SimpleNamespace(best_action=Action.HIT),
+            (4, 8, 4): SimpleNamespace(best_action=Action.STAND),
+            (8, 8, 6): SimpleNamespace(best_action=Action.SPLIT),
+            (2, 8, 6): SimpleNamespace(best_action=Action.STAND),
+            (1, 7, 6): SimpleNamespace(best_action=Action.DOUBLE, stand=1.0, hit=0.0),
+        },
+    )
+    strategy = SolverStrategy(source, use_ev_table=True)
+    decide = strategy.decide_action
+    python_actions = []
+
+    def trace_decision(player, dealer_upcard, game):
+        action = decide(player, dealer_upcard, game)
+        python_actions.append(action.value)
+        return action
+
+    monkeypatch.setattr(strategy, "decide_action", trace_decision)
+    assert (
+        assert_streams_match(rules, strategy, cards, context="solver composition") == 1
+    )
+    [record] = cardsharp_core.play_card_stream(
+        make_core_rules(rules),
+        encode_strategy_table(strategy, rules),
+        bytes(cards),
+        composition_table=encode_composition_table(strategy),
+    )
+    assert record.players[0].actions == actions
+    assert python_actions == [action for hand in actions for action in hand]
+    assert record.players[0].net == net
+    assert record.cards_consumed == consumed
 
 
 @pytest.mark.parametrize("resplit_aces,expected_hands", [(False, 2), (True, 3)])

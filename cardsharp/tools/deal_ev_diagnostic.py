@@ -20,8 +20,8 @@ Two engine legs with different expected baselines:
   models for first decisions. E[X - Y | deal] is then ~0 except for
   the post-first-decision continuation effect (accuracy chain item 4),
   so significant per-deal residuals point at real mismatches.
-- --engine fast: the Rust core plays the PURE solver table at every
-  decision (composition-dependent play is not table-encodable), with
+- --engine fast: this diagnostic uses the PURE solver table at every
+  decision to preserve its benchmark baseline, with
   per-deal bucketing done in the core (simulate_batch per_deal=True).
   Y stays the solver's CD optimum, so the TOTAL row reproduces the
   documented achievability gap (accuracy chain item 7b) and the table

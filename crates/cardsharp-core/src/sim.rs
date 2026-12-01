@@ -13,7 +13,7 @@ use crate::rules::Rules;
 use crate::shoe::{CardStream, ShuffleStyle};
 use crate::shoe::{DealSource, Shoe, ShoeOptions};
 use crate::stats::SimStats;
-use crate::strategy::StrategyTable;
+use crate::strategy::{DEAL_CELLS, StrategyTable, deal_index};
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use rayon::prelude::*;
@@ -26,8 +26,13 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[cfg(feature = "python")]
-fn parse_table(table: &[u8]) -> PyResult<StrategyTable> {
-    StrategyTable::from_bytes(table).map_err(|e| PyValueError::new_err(e.to_string()))
+fn parse_table(table: &[u8], composition: Option<&[u8]>) -> PyResult<StrategyTable> {
+    StrategyTable::from_bytes(table)
+        .and_then(|table| match composition {
+            Some(cells) => table.with_composition(cells),
+            None => Ok(table),
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 #[cfg(feature = "python")]
@@ -84,20 +89,12 @@ pub struct PerDealTable {
 impl PerDealTable {
     fn new() -> Self {
         PerDealTable {
-            cells: vec![(0, 0.0, 0.0); 1000],
+            cells: vec![(0, 0.0, 0.0); DEAL_CELLS],
         }
     }
 
-    fn solver_value(rank: Rank) -> usize {
-        (rank.code() as usize).min(10)
-    }
-
     fn record(&mut self, c1: Rank, c2: Rank, up: Rank, x: f64) {
-        let a = Self::solver_value(c1);
-        let b = Self::solver_value(c2);
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let up = Self::solver_value(up);
-        let cell = &mut self.cells[((lo - 1) * 10 + (hi - 1)) * 10 + (up - 1)];
+        let cell = &mut self.cells[deal_index(c1, c2, up)];
         cell.0 += 1;
         cell.1 += x;
         cell.2 += x * x;
@@ -232,9 +229,11 @@ fn run_shard_with_earnings(
 /// per-deal EV diagnostic (cardsharp/tools/deal_ev_diagnostic.py).
 /// With `collect_earnings=true`, "round_earnings" contains each round's
 /// realized net across all seats, in shard and round order.
+/// An optional `composition_table` supplies first decisions keyed by deal
+/// on the same 1000-cell grid. Missing cells contain 255.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false))]
+#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false, composition_table = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_batch<'py>(
     py: Python<'py>,
@@ -252,6 +251,7 @@ pub fn simulate_batch<'py>(
     conditional_settlement: bool,
     per_deal: bool,
     collect_earnings: bool,
+    composition_table: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -263,7 +263,7 @@ pub fn simulate_batch<'py>(
         ));
     }
     validate_conditional_settlement(conditional_settlement, &[&rules])?;
-    let table = parse_table(table)?;
+    let table = parse_table(table, composition_table)?;
     let rules: Rules = rules.clone();
     let counting: Option<CountingConfig> = counting.map(|c| c.clone());
     let shoe_options = ShoeOptions {
@@ -479,7 +479,7 @@ pub struct RoundRecord {
 /// pre-loaded `Shoe` and asserts the records match.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, cards, n_players = 1, initial_bankroll = 1000.0, always_insure = false, max_rounds = None, counting = None, conditional_settlement = false))]
+#[pyo3(signature = (rules, table, cards, n_players = 1, initial_bankroll = 1000.0, always_insure = false, max_rounds = None, counting = None, conditional_settlement = false, composition_table = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn play_card_stream(
     rules: PyRef<'_, Rules>,
@@ -491,12 +491,13 @@ pub fn play_card_stream(
     max_rounds: Option<u64>,
     counting: Option<PyRef<'_, CountingConfig>>,
     conditional_settlement: bool,
+    composition_table: Option<&[u8]>,
 ) -> PyResult<Vec<RoundRecord>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
     }
     validate_conditional_settlement(conditional_settlement, &[&rules])?;
-    let table = parse_table(table)?;
+    let table = parse_table(table, composition_table)?;
     let rules: Rules = rules.clone();
     let cfg = RoundConfig {
         initial_bankroll,
@@ -729,7 +730,7 @@ fn run_paired_shard(
 /// paired-difference Welford state, all thread-count invariant.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules_a, table_a, rules_b, table_b, n_rounds, seed, n_players = 1, initial_bankroll = 10_000_000.0, threads = 0, conditional_settlement = false))]
+#[pyo3(signature = (rules_a, table_a, rules_b, table_b, n_rounds, seed, n_players = 1, initial_bankroll = 10_000_000.0, threads = 0, conditional_settlement = false, composition_table_a = None, composition_table_b = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_paired<'py>(
     py: Python<'py>,
@@ -743,6 +744,8 @@ pub fn simulate_paired<'py>(
     initial_bankroll: f64,
     threads: usize,
     conditional_settlement: bool,
+    composition_table_a: Option<&[u8]>,
+    composition_table_b: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -750,8 +753,8 @@ pub fn simulate_paired<'py>(
     validate_conditional_settlement(conditional_settlement, &[&rules_a, &rules_b])?;
     let rules_a: Rules = rules_a.clone();
     let rules_b: Rules = rules_b.clone();
-    let table_a = parse_table(table_a)?;
-    let table_b = parse_table(table_b)?;
+    let table_a = parse_table(table_a, composition_table_a)?;
+    let table_b = parse_table(table_b, composition_table_b)?;
     let batch = BatchCfg {
         round: RoundConfig {
             initial_bankroll,

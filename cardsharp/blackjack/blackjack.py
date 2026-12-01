@@ -1212,7 +1212,8 @@ def main():
         help="Play the first decision of each hand composition-dependently "
         "from the solver's per-(card1,card2,upcard) EV table instead of "
         "the collapsed total-based table (e.g. 10+6 vs 9+7 against a 10 "
-        "may play differently). Implies --solver_strategy. This is the "
+        "may play differently). Implies --solver_strategy and uses a CPU "
+        "engine. This is the "
         "strategy the solver's reported house edge models; worth a few "
         "basis points at 1-2 decks.",
     )

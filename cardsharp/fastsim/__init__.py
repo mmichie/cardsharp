@@ -12,6 +12,7 @@ toolchain. Everything in cardsharp works without it.
 
 from cardsharp.fastsim.encoding import (
     CORE_AVAILABLE,
+    encode_composition_table,
     encode_counting_config,
     encode_strategy_table,
     make_core_rules,
@@ -36,6 +37,7 @@ __all__ = [
     "EngineChoice",
     "SimulationRun",
     "attach_cv_from_cells",
+    "encode_composition_table",
     "encode_counting_config",
     "encode_strategy_table",
     "make_core_rules",

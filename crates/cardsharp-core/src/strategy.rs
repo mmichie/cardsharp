@@ -93,6 +93,7 @@ impl TableAction {
 #[derive(Debug, Clone, Copy)]
 pub enum InvalidTable {
     BadLength(usize),
+    BadCompositionLength(usize),
     BadCell(u8),
 }
 
@@ -102,6 +103,9 @@ impl fmt::Display for InvalidTable {
             InvalidTable::BadLength(n) => {
                 write!(f, "strategy table must be {TABLE_BYTES} bytes, got {n}")
             }
+            InvalidTable::BadCompositionLength(n) => {
+                write!(f, "composition table must be {DEAL_CELLS} bytes, got {n}")
+            }
             InvalidTable::BadCell(b) => write!(f, "invalid strategy cell byte {b}"),
         }
     }
@@ -110,11 +114,21 @@ impl fmt::Display for InvalidTable {
 impl std::error::Error for InvalidTable {}
 
 pub const TABLE_BYTES: usize = 18 * 10 + 9 * 10 + 10 * 10;
+pub(crate) const DEAL_CELLS: usize = 10 * 10 * 10;
+
+/// Solver values for a deal: ace is 1 and ten-valued ranks share a slot.
+pub(crate) fn deal_index(first: Rank, second: Rank, up: Rank) -> usize {
+    let first = usize::from(first.code().min(10)) - 1;
+    let second = usize::from(second.code().min(10)) - 1;
+    let up = usize::from(up.code().min(10)) - 1;
+    (first.min(second) * 10 + first.max(second)) * 10 + up
+}
 
 pub struct StrategyTable {
     hard: [[TableAction; 10]; 18],
     soft: [[TableAction; 10]; 9],
     pairs: [[TableAction; 10]; 10],
+    composition: Option<Box<[Option<TableAction>]>>,
 }
 
 impl StrategyTable {
@@ -126,6 +140,7 @@ impl StrategyTable {
             hard: [[TableAction::Hit; 10]; 18],
             soft: [[TableAction::Hit; 10]; 9],
             pairs: [[TableAction::Hit; 10]; 10],
+            composition: None,
         };
         let mut idx = 0;
         for row in table.hard.iter_mut() {
@@ -147,6 +162,27 @@ impl StrategyTable {
             }
         }
         Ok(table)
+    }
+
+    /// Add optional opening-deal choices using the solver's 10×10×10 grid.
+    /// A byte of 255 leaves that deal on the total-based strategy.
+    pub fn with_composition(mut self, bytes: &[u8]) -> Result<Self, InvalidTable> {
+        if bytes.len() != DEAL_CELLS {
+            return Err(InvalidTable::BadCompositionLength(bytes.len()));
+        }
+        self.composition = Some(
+            bytes
+                .iter()
+                .map(|&byte| {
+                    if byte == 255 {
+                        Ok(None)
+                    } else {
+                        TableAction::from_byte(byte).map(Some)
+                    }
+                })
+                .collect::<Result<Box<[_]>, _>>()?,
+        );
+        Ok(self)
     }
 
     /// Dealer upcard to chart column. Mirrors `BasicStrategy._dealer_index`.
@@ -192,7 +228,13 @@ impl StrategyTable {
     /// re-read of the hard chart.
     pub fn decide(&self, hand: &Hand, dealer_up: Rank, valid: &ValidActions) -> Action {
         let dealer_idx = Self::dealer_index(dealer_up);
-        let chosen = self.lookup(hand, dealer_idx);
+        let opening_choice = match (self.composition.as_deref(), hand.ranks()) {
+            (Some(cells), [first, second]) if !hand.is_split() => {
+                cells[deal_index(*first, *second, dealer_up)]
+            }
+            _ => None,
+        };
+        let chosen = opening_choice.unwrap_or_else(|| self.lookup(hand, dealer_idx));
 
         match chosen {
             TableAction::DoubleStand => {
