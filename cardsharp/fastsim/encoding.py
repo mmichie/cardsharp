@@ -21,7 +21,7 @@ except ImportError:  # extension not built; pure-Python engine still works
     CORE_AVAILABLE = False
 
 STRATEGY_TABLE_BYTES = 370
-COMPOSITION_TABLE_BYTES = 1000
+DEAL_CELLS = 1000
 _MISSING_COMPOSITION_CELL = 255
 
 _CELL_CODES = {
@@ -60,13 +60,25 @@ def encode_composition_table(strategy) -> bytes | None:
     if choices is None:
         return None
 
-    out = bytearray([_MISSING_COMPOSITION_CELL]) * COMPOSITION_TABLE_BYTES
-    for (low, high, upcard), action in choices.items():
-        if not (1 <= low <= high <= 10 and 1 <= upcard <= 10):
-            raise ValueError(f"invalid composition deal {(low, high, upcard)}")
-        index = ((low - 1) * 10 + (high - 1)) * 10 + (upcard - 1)
-        out[index] = _CELL_CODES[action]
+    out = bytearray([_MISSING_COMPOSITION_CELL]) * DEAL_CELLS
+    for deal, action in choices.items():
+        out[_deal_index(deal)] = _CELL_CODES[action]
     return bytes(out)
+
+
+def encode_deal_ev(deal_ev_table) -> list[float | None]:
+    """Encode solver EVs in deal order, preserving missing deals."""
+    out = [None] * DEAL_CELLS
+    for deal, ev in deal_ev_table.items():
+        out[_deal_index(deal)] = ev
+    return out
+
+
+def _deal_index(deal) -> int:
+    low, high, upcard = deal
+    if not (1 <= low <= high <= 10 and 1 <= upcard <= 10):
+        raise ValueError(f"invalid solver deal {deal}")
+    return ((low - 1) * 10 + (high - 1)) * 10 + (upcard - 1)
 
 
 def rules_kwargs(rules) -> dict:

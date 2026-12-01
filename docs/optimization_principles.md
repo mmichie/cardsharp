@@ -143,8 +143,10 @@ The simulator's accuracy is anchored end to end:
    verified statistically against the Python CV path; measured 18.9%
    variance reduction at 6-deck fresh shoe with beta = 1.001 (matching
    the ~20% the Python path delivered), at core speed: 2M CV rounds in
-   0.23s. Single seat only (the per-deal key is one player's deal);
-   multi-seat CV stays on the reference engine until retirement.
+   0.23s. The per-deal accumulator uses a single player's deal as its key.
+   Multi-seat batches record one joint (X, Y) observation per round on the
+   Rust CPU. X is the table's profit per dollar of opening bets, and Y
+   averages the seat-level solver predictions using those bets as weights.
 7. The Rust fast core (crates/cardsharp-core, --engine fast) is held to
    the same chain two ways. (a) Equivalence: the card-stream parity suite
    (tests/test_fastsim_parity.py, in CI) proves round-for-round identity

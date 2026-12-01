@@ -103,6 +103,7 @@ def simulate_batch(
     per_deal: bool = False,
     collect_earnings: bool = False,
     composition_table: bytes | None = None,
+    cv_deal_ev: list[float | None] | None = None,
 ) -> dict: ...
 
 # True when the extension was compiled with the gpu feature; runtime

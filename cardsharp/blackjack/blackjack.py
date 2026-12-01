@@ -1383,9 +1383,6 @@ def main():
         if engine_choice.use_core:
             round_earnings = [] if graph is not None else None
             if args.cv:
-                # The control variate runs on the core's per-deal
-                # accumulator: Y is constant per deal cell, so the CV
-                # moments derive exactly from the per-deal X moments.
                 fast_stats = run_fast_cv(
                     rules,
                     strategy,
@@ -1397,6 +1394,7 @@ def main():
                     shuffle_count=args.shuffle_count,
                     initial_bankroll=args.bankroll,
                     round_earnings=round_earnings,
+                    n_players=args.num_players,
                 )
             else:
                 fast_stats = run_fast_batch(

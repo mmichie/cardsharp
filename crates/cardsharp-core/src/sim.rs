@@ -155,7 +155,7 @@ pub fn run_shard(
     shard_seed: u64,
     per_deal: bool,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
-    run_shard_with_earnings(
+    run_shard_with_observations(
         rules,
         table,
         batch,
@@ -165,11 +165,12 @@ pub fn run_shard(
         shard_seed,
         per_deal,
         None,
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_shard_with_earnings(
+fn run_shard_with_observations(
     rules: &Rules,
     table: &StrategyTable,
     batch: &BatchCfg,
@@ -179,6 +180,7 @@ fn run_shard_with_earnings(
     shard_seed: u64,
     per_deal: bool,
     mut round_earnings: Option<&mut [f64]>,
+    cv_deal_ev: Option<&[Option<f64>]>,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
     let rng = Xoshiro256PlusPlus::seed_from_u64(shard_seed);
     let mut shoe = Shoe::new(shoe_options.clone(), rng);
@@ -201,7 +203,7 @@ fn run_shard_with_earnings(
         let earnings = round_earnings
             .as_deref_mut()
             .map(|values| &mut values[i as usize]);
-        accumulate(&mut stats, &result, earnings);
+        accumulate(&mut stats, &result, earnings, cv_deal_ev);
         if let Some(d) = deals.as_mut() {
             // per_deal requires n_players == 1, so the round net (or its
             // Rao-Blackwellized version) IS player 0's net.
@@ -231,9 +233,11 @@ fn run_shard_with_earnings(
 /// realized net across all seats, in shard and round order.
 /// An optional `composition_table` supplies first decisions keyed by deal
 /// on the same 1000-cell grid. Missing cells contain 255.
+/// An optional `cv_deal_ev` of 1000 solver EVs tracks one bet-weighted
+/// control-variate observation per round, including at multi-seat tables.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false, composition_table = None))]
+#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false, composition_table = None, cv_deal_ev = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_batch<'py>(
     py: Python<'py>,
@@ -252,6 +256,7 @@ pub fn simulate_batch<'py>(
     per_deal: bool,
     collect_earnings: bool,
     composition_table: Option<&[u8]>,
+    cv_deal_ev: Option<Vec<Option<f64>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -261,6 +266,13 @@ pub fn simulate_batch<'py>(
             "per_deal requires n_players=1: the deal key is a single \
              player's first two cards plus the dealer upcard",
         ));
+    }
+    if let Some(cells) = &cv_deal_ev
+        && (cells.len() != DEAL_CELLS || cells.iter().flatten().any(|ev| !ev.is_finite()))
+    {
+        return Err(PyValueError::new_err(format!(
+            "cv_deal_ev must contain {DEAL_CELLS} finite EVs or None entries"
+        )));
     }
     validate_conditional_settlement(conditional_settlement, &[&rules])?;
     let table = parse_table(table, composition_table)?;
@@ -296,7 +308,7 @@ pub fn simulate_batch<'py>(
     };
     let (stats, deals) = py
         .detach(|| {
-            run_batch_cpu_with_earnings(
+            run_batch_cpu_with_observations(
                 &rules,
                 &table,
                 &batch,
@@ -307,6 +319,7 @@ pub fn simulate_batch<'py>(
                 threads,
                 per_deal,
                 round_earnings.as_deref_mut(),
+                cv_deal_ev.as_deref(),
             )
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -334,7 +347,7 @@ pub fn run_batch_cpu(
     threads: usize,
     per_deal: bool,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
-    run_batch_cpu_with_earnings(
+    run_batch_cpu_with_observations(
         rules,
         table,
         batch,
@@ -345,11 +358,12 @@ pub fn run_batch_cpu(
         threads,
         per_deal,
         None,
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_batch_cpu_with_earnings(
+fn run_batch_cpu_with_observations(
     rules: &Rules,
     table: &StrategyTable,
     batch: &BatchCfg,
@@ -360,12 +374,13 @@ fn run_batch_cpu_with_earnings(
     threads: usize,
     per_deal: bool,
     round_earnings: Option<&mut [f64]>,
+    cv_deal_ev: Option<&[Option<f64>]>,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
     let shards = shard_layout(n_rounds, seed);
     type ShardOut = (SimStats, Option<PerDealTable>);
     let run_all = || -> Result<Vec<ShardOut>, crate::shoe::OutOfCards> {
         let run = |&(rounds, shard_seed): &(u64, u64), earnings| {
-            run_shard_with_earnings(
+            run_shard_with_observations(
                 rules,
                 table,
                 batch,
@@ -375,6 +390,7 @@ fn run_batch_cpu_with_earnings(
                 shard_seed,
                 per_deal,
                 earnings,
+                cv_deal_ev,
             )
         };
         if let Some(earnings) = round_earnings.filter(|values| !values.is_empty()) {
@@ -410,7 +426,12 @@ fn run_batch_cpu_with_earnings(
     Ok((total, total_deals))
 }
 
-fn accumulate(stats: &mut SimStats, result: &RoundResult, earnings: Option<&mut f64>) {
+fn accumulate(
+    stats: &mut SimStats,
+    result: &RoundResult,
+    earnings: Option<&mut f64>,
+    cv_deal_ev: Option<&[Option<f64>]>,
+) {
     let winners: Vec<_> = result.players.iter().map(|p| p.winners.clone()).collect();
     stats.count_round(&winners);
 
@@ -427,6 +448,31 @@ fn accumulate(stats: &mut SimStats, result: &RoundResult, earnings: Option<&mut 
     let total: f64 = result.players.iter().map(|p| p.total_bets).sum();
     if initial > 0.0 {
         stats.record_round(net, initial, total);
+        if let Some(cells) = cv_deal_ev {
+            stats
+                .cv
+                .record(net / initial, weighted_deal_ev(result, cells));
+        }
+    }
+}
+
+fn weighted_deal_ev(result: &RoundResult, cells: &[Option<f64>]) -> f64 {
+    let up = result.dealer.ranks()[0];
+    let mut weighted_ev = 0.0;
+    let mut known_bets = 0.0;
+    for (player, &(first, second)) in result.players.iter().zip(&result.first_cards) {
+        let bet = player.initial_bets;
+        if bet != 0.0
+            && let Some(ev) = cells[deal_index(first, second, up)]
+        {
+            weighted_ev += ev * bet;
+            known_bets += bet;
+        }
+    }
+    if known_bets > 0.0 {
+        weighted_ev / known_bets
+    } else {
+        0.0
     }
 }
 
@@ -819,4 +865,85 @@ pub fn simulate_paired<'py>(
     out.set_item("diff_mean", stats.diff_mean)?;
     out.set_item("diff_M2", stats.diff_m2)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::round::DecisionPhase;
+    use crate::shoe::CardStream;
+    use crate::strategy::{Action, ValidActions};
+
+    struct UnequalBets;
+
+    impl Decider for UnequalBets {
+        fn bet(&mut self, seat: usize, _: &Rules, _: f64) -> f64 {
+            [10.0, 30.0][seat]
+        }
+
+        fn wants_insurance(&mut self, _: usize, _: &[PlayerRound], _: Rank) -> bool {
+            false
+        }
+
+        fn decide(
+            &mut self,
+            seat: usize,
+            _: usize,
+            _: DecisionPhase,
+            players: &[PlayerRound],
+            _: Rank,
+            valid: &ValidActions,
+        ) -> Action {
+            if players[seat].hands[0].value() == 11 && valid.double {
+                Action::Double
+            } else {
+                Action::Stand
+            }
+        }
+    }
+
+    #[test]
+    fn multi_seat_cv_uses_opening_bets_and_one_observation_per_round() {
+        use Rank::{Eight, Five, Nine, Seven, Six, Ten};
+
+        let rules = Rules::default();
+        let cfg = RoundConfig {
+            initial_bankroll: 100.0,
+            conditional_settlement: false,
+        };
+        let mut cells = [None; DEAL_CELLS];
+        cells[deal_index(Five, Six, Ten)] = Some(0.5);
+        cells[deal_index(Ten, Seven, Ten)] = Some(-0.5);
+        cells[deal_index(Ten, Nine, Ten)] = Some(0.5);
+
+        let mut stats = SimStats::new();
+        for (cards, net, expected_y) in [
+            (vec![Five, Ten, Ten, Six, Seven, Eight, Nine], -10.0, -0.25),
+            (vec![Ten, Ten, Ten, Seven, Nine, Eight], 20.0, 0.25),
+            (vec![Ten, Ten, Ten, Eight, Nine, Eight], 30.0, 0.5),
+        ] {
+            // The first deal doubles seat 0. The last deal omits seat
+            // 0's prediction, so only seat 1's wager contributes to Y.
+            let result = play_round(
+                &mut CardStream::new(cards),
+                &rules,
+                &cfg,
+                &mut UnequalBets,
+                vec![PlayerRound::new(100.0), PlayerRound::new(100.0)],
+            )
+            .unwrap();
+            assert_eq!(weighted_deal_ev(&result, &cells), expected_y);
+            let mut earnings = 0.0;
+            accumulate(&mut stats, &result, Some(&mut earnings), Some(&cells));
+            assert_eq!(earnings, net);
+        }
+        assert_eq!(stats.bet_sum, 120.0);
+        assert_eq!(stats.total_bet_sum, 130.0);
+        assert_eq!(stats.cv.n, 3);
+        assert!((stats.cv.x_mean - 1.0 / 3.0).abs() < 1e-12);
+        assert!((stats.cv.y_mean - 1.0 / 6.0).abs() < 1e-12);
+        assert!((stats.cv.x_m2 - 13.0 / 24.0).abs() < 1e-12);
+        assert!((stats.cv.y_m2 - 7.0 / 24.0).abs() < 1e-12);
+        assert!((stats.cv.xy_c - 19.0 / 48.0).abs() < 1e-12);
+    }
 }

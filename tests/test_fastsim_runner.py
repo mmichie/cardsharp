@@ -148,12 +148,57 @@ def test_martingale_strategy_is_not_encodable():
 
 
 @needs_core
-def test_cv_runs_on_the_core_single_seat_only():
-    """Since beads-i2s.5 the control variate runs on the core's per-deal
-    accumulator; only multi-seat CV still needs the reference engine."""
+def test_cv_runs_on_the_cpu_core_for_single_and_multi_seat_tables():
     rules, strategy = make_rules(), BasicStrategy()
     assert resolve_engine(rules, strategy, needs_cv=True).use_core
-    assert not resolve_engine(rules, strategy, needs_cv=True, n_players=2).use_core
+    assert resolve_engine(rules, strategy, needs_cv=True, n_players=2).use_core
+    with pytest.raises(RuntimeError, match="control variates require the CPU core"):
+        resolve_engine(rules, strategy, requested="gpu", needs_cv=True, n_players=2)
+
+
+@needs_core
+def test_multi_seat_cv_preserves_batch_results_and_merges_round_moments():
+    from cardsharp.fastsim import run_fast_batch, run_fast_cv
+
+    rules, strategy = make_rules(), CountingStrategy(num_decks=6)
+    deal_ev = {
+        (lo, hi, up): (lo + hi - up - 8) / 32
+        for lo in range(1, 11)
+        for hi in range(lo, 11)
+        for up in range(1, 11)
+    }
+    options = dict(seed=51, n_players=2)
+    rounds = 251_000  # Cross the Rust shard boundary.
+    plain = run_fast_batch(rules, strategy, rounds, threads=1, **options)
+    earnings = []
+    serial = run_fast_cv(
+        rules,
+        strategy,
+        rounds,
+        deal_ev_table=deal_ev,
+        mu_y=0.0,
+        threads=1,
+        round_earnings=earnings,
+        **options,
+    )
+    parallel = run_fast_cv(
+        rules,
+        strategy,
+        rounds,
+        deal_ev_table=deal_ev,
+        mu_y=0.0,
+        threads=2,
+        **options,
+    )
+    assert serial.report() == parallel.report()
+    assert serial.cv_n == rounds
+    assert serial.cv_y_M2 > 0
+    assert serial.control_variate_he_with_ci() is not None
+    assert {k: v for k, v in serial.report().items() if not k.startswith("cv_")} == {
+        k: v for k, v in plain.report().items() if not k.startswith("cv_")
+    }
+    assert len(earnings) == rounds
+    assert sum(earnings) == plain.net_sum
 
 
 @needs_core

@@ -27,6 +27,7 @@ from cardsharp.fastsim.encoding import (
     cardsharp_core,
     encode_composition_table,
     encode_counting_config,
+    encode_deal_ev,
     encode_strategy_table,
     make_core_rules,
 )
@@ -111,11 +112,6 @@ def resolve_engine(
     blockers = []
     if not CORE_AVAILABLE:
         blockers.append("cardsharp-core extension not installed (uv sync --extra fast)")
-    if needs_cv and n_players > 1:
-        blockers.append(
-            "control variates with multiple players require the Python "
-            "engine (the core's per-deal accumulator is single-seat)"
-        )
     if not strategy_is_encodable(strategy):
         blockers.append(f"strategy {type(strategy).__name__} is not table-encodable")
     if getattr(rules, "variant_name", "classic") != "classic":
@@ -129,9 +125,7 @@ def resolve_engine(
         if needs_per_round:
             blockers.append("per-round output (--vis) requires the CPU core")
         if needs_cv:
-            blockers.append(
-                "control variates run on the CPU core's per-deal accumulator"
-            )
+            blockers.append("control variates require the CPU core")
         if n_players > 7:
             blockers.append("the GPU engine supports at most 7 seats")
         if CORE_AVAILABLE:
@@ -169,6 +163,7 @@ def run_fast_batch(
     conditional_settlement: bool = False,
     use_gpu: bool = False,
     round_earnings: list[float] | None = None,
+    cv_deal_ev: dict | None = None,
 ) -> SimulationStats:
     """Run one batch on the Rust core and lift the report into stats.
 
@@ -187,6 +182,7 @@ def run_fast_batch(
     (conditional settlement, CSM, >7 seats, non-quarter money values).
     On the CPU, pass a list as ``round_earnings`` to collect each round's
     realized net in simulation order.
+    Pass ``cv_deal_ev`` to collect moments against the solver's per-deal EVs.
     """
     table = encode_strategy_table(strategy, rules)
     counting = (
@@ -201,6 +197,8 @@ def run_fast_batch(
         raise ValueError("per-round output requires the CPU core")
     if use_gpu and getattr(strategy, "cd_table", None) is not None:
         raise RuntimeError("composition-dependent strategy requires the CPU core")
+    if use_gpu and cv_deal_ev is not None:
+        raise RuntimeError("control variates require the CPU core")
     common = dict(
         seed=seed % (2**64),
         n_players=n_players,
@@ -220,17 +218,18 @@ def run_fast_batch(
                 f"--engine gpu is unavailable for this configuration: {e}"
             ) from e
     else:
-        earnings_option = (
-            {"collect_earnings": True} if round_earnings is not None else {}
-        )
+        options = _composition_kwargs(strategy)
+        if round_earnings is not None:
+            options["collect_earnings"] = True
+        if cv_deal_ev is not None:
+            options["cv_deal_ev"] = encode_deal_ev(cv_deal_ev)
         report = cardsharp_core.simulate_batch(
             make_core_rules(rules),
             table,
             num_rounds,
             conditional_settlement=conditional_settlement,
             **common,
-            **earnings_option,
-            **_composition_kwargs(strategy),
+            **options,
         )
     if round_earnings is not None:
         round_earnings.extend(report.pop("round_earnings"))
@@ -346,25 +345,31 @@ def run_fast_cv(
     shuffle_count=None,
     initial_bankroll: float = 1000,
     round_earnings: list[float] | None = None,
+    n_players: int = 1,
 ):
-    """Control-variate simulation on the fast core (single player).
-
-    Runs the per-deal batch and derives the CV accumulators from the
-    cells, so the returned ``SimulationStats`` reports both the plain
-    and the CV-adjusted house edge exactly like the Python engine's
-    --cv path did.
-    """
-    stats, cells = run_fast_per_deal(
-        rules,
-        strategy,
-        num_rounds,
-        seed,
+    """Control-variate simulation with one observation per table round."""
+    common = dict(
         threads=threads,
         shuffle_type=shuffle_type,
         shuffle_count=shuffle_count,
         initial_bankroll=initial_bankroll,
         round_earnings=round_earnings,
     )
+    if n_players != 1:
+        stats = run_fast_batch(
+            rules,
+            strategy,
+            num_rounds,
+            seed,
+            n_players=n_players,
+            cv_deal_ev=deal_ev_table,
+            **common,
+        )
+        if stats.cv_n:
+            stats.cv_mu_y = mu_y
+        return stats
+
+    stats, cells = run_fast_per_deal(rules, strategy, num_rounds, seed, **common)
     return attach_cv_from_cells(stats, cells, deal_ev_table, mu_y)
 
 

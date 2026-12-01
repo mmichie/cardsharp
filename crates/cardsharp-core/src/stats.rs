@@ -12,6 +12,51 @@ use pyo3::prelude::*;
 #[cfg(feature = "python")]
 use pyo3::types::PyDict;
 
+/// Joint Welford moments for per-round profit and the deal's predicted EV.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CvMoments {
+    pub n: u64,
+    pub x_mean: f64,
+    pub y_mean: f64,
+    pub x_m2: f64,
+    pub y_m2: f64,
+    pub xy_c: f64,
+}
+
+impl CvMoments {
+    pub fn record(&mut self, x: f64, y: f64) {
+        self.n += 1;
+        let n = self.n as f64;
+        let dx = x - self.x_mean;
+        let dy = y - self.y_mean;
+        self.x_mean += dx / n;
+        self.y_mean += dy / n;
+        self.x_m2 += dx * (x - self.x_mean);
+        self.y_m2 += dy * (y - self.y_mean);
+        self.xy_c += dx * (y - self.y_mean);
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if other.n == 0 {
+            return;
+        }
+        if self.n == 0 {
+            *self = *other;
+            return;
+        }
+        let (a, b) = (self.n as f64, other.n as f64);
+        self.n += other.n;
+        let n = self.n as f64;
+        let dx = other.x_mean - self.x_mean;
+        let dy = other.y_mean - self.y_mean;
+        self.x_m2 = self.x_m2 + other.x_m2 + dx * dx * a * b / n;
+        self.y_m2 = self.y_m2 + other.y_m2 + dy * dy * a * b / n;
+        self.xy_c = self.xy_c + other.xy_c + dx * dy * a * b / n;
+        self.x_mean += dx * b / n;
+        self.y_mean += dy * b / n;
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct SimStats {
     pub games_played: u64,
@@ -27,6 +72,7 @@ pub struct SimStats {
     pub net_sum: f64,
     pub bet_sum: f64,
     pub total_bet_sum: f64,
+    pub cv: CvMoments,
 }
 
 impl SimStats {
@@ -87,6 +133,7 @@ impl SimStats {
         self.net_sum += other.net_sum;
         self.bet_sum += other.bet_sum;
         self.total_bet_sum += other.total_bet_sum;
+        self.cv.merge(&other.cv);
     }
 
     /// Mirrors `SimulationStats.record_round` (no control variate).
@@ -106,9 +153,8 @@ impl SimStats {
         self.total_bet_sum += total_bet;
     }
 
-    /// Emit the exact `SimulationStats.report()` dictionary shape. The
-    /// control-variate fields are zero/None: the CV estimator stays on the
-    /// Python side.
+    /// Emit the exact `SimulationStats.report()` dictionary shape. Python
+    /// supplies the solver's reference mean and computes the CV estimate.
     #[cfg(feature = "python")]
     pub fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
@@ -125,12 +171,12 @@ impl SimStats {
         d.set_item("net_sum", self.net_sum)?;
         d.set_item("bet_sum", self.bet_sum)?;
         d.set_item("total_bet_sum", self.total_bet_sum)?;
-        d.set_item("cv_n", 0u64)?;
-        d.set_item("cv_x_mean", 0.0f64)?;
-        d.set_item("cv_x_M2", 0.0f64)?;
-        d.set_item("cv_y_mean", 0.0f64)?;
-        d.set_item("cv_y_M2", 0.0f64)?;
-        d.set_item("cv_xy_C", 0.0f64)?;
+        d.set_item("cv_n", self.cv.n)?;
+        d.set_item("cv_x_mean", self.cv.x_mean)?;
+        d.set_item("cv_x_M2", self.cv.x_m2)?;
+        d.set_item("cv_y_mean", self.cv.y_mean)?;
+        d.set_item("cv_y_M2", self.cv.y_m2)?;
+        d.set_item("cv_xy_C", self.cv.xy_c)?;
         d.set_item("cv_mu_y", py.None())?;
         Ok(d)
     }
