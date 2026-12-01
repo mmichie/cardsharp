@@ -10,7 +10,7 @@ It can be used to play a game in different modes:
 To run the game in different modes, specific command line arguments are used.
 For example, `--console` runs the game in interactive console mode,
 `--simulate` runs the game in simulation mode and `--log_file` followed by a filename runs the game in logging mode.
-`--vis` enables real-time visualization of the simulation results.
+`--vis` plots cumulative earnings by round.
 """
 
 import argparse
@@ -24,6 +24,7 @@ import matplotlib.pyplot as plt
 import threading
 import os
 import warnings
+from itertools import accumulate
 
 import random
 
@@ -94,9 +95,18 @@ class BlackjackGraph:
     def update(self, game_number, earnings):
         self.games.append(game_number)
         self.net_earnings.append(earnings)
+        self._draw()
 
+    def plot_earnings(self, round_earnings):
+        self.net_earnings = list(accumulate(round_earnings))
+        self.games = list(range(1, len(self.net_earnings) + 1))
+        if self.games:
+            self._draw()
+
+    def _draw(self):
         self.line.set_data(self.games, self.net_earnings)
 
+        game_number = self.games[-1]
         if game_number > self.ax.get_xlim()[1]:
             self.ax.set_xlim(0, game_number + 10)
 
@@ -1031,7 +1041,7 @@ def main():
     parser.add_argument(
         "--vis",
         action="store_true",
-        help="Visualize the simulation results in real-time graph.",
+        help="Graph cumulative earnings by round.",
         default=False,
     )
     parser.add_argument(
@@ -1335,7 +1345,6 @@ def main():
                 )
 
         start_time = time.time()
-        graph = BlackjackGraph(args.num_games) if args.vis else None
         agg_stats = SimulationStats()
         agg_stats.cv_mu_y = cv_mu_y
         running_net_earnings = 0
@@ -1369,7 +1378,9 @@ def main():
         else:
             print(f"Engine: Python reference ({engine_choice.reason})")
 
+        graph = BlackjackGraph(args.num_games) if args.vis else None
         if engine_choice.use_core:
+            round_earnings = [] if graph is not None else None
             if args.cv:
                 # The control variate runs on the core's per-deal
                 # accumulator: Y is constant per deal cell, so the CV
@@ -1383,6 +1394,8 @@ def main():
                     cv_mu_y,
                     shuffle_type=args.shuffle_type,
                     shuffle_count=args.shuffle_count,
+                    initial_bankroll=args.bankroll,
+                    round_earnings=round_earnings,
                 )
             else:
                 fast_stats = run_fast_batch(
@@ -1395,10 +1408,13 @@ def main():
                     shuffle_type=args.shuffle_type,
                     shuffle_count=args.shuffle_count,
                     use_gpu=engine_choice.use_gpu,
+                    round_earnings=round_earnings,
                 )
             agg_stats.merge(fast_stats)
             running_net_earnings = fast_stats.net_sum
             total_bets = fast_stats.total_bet_sum
+            if graph is not None:
+                graph.plot_earnings(round_earnings)
         elif args.single_cpu:
             # Initialize shoe once for single CPU mode
             shoe = Shoe(

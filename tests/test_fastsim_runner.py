@@ -156,9 +156,12 @@ def test_cv_runs_on_the_core_single_seat_only():
     assert not resolve_engine(rules, strategy, needs_cv=True, n_players=2).use_core
 
 
-def test_vis_forces_the_reference_engine():
+@needs_core
+def test_vis_prefers_the_cpu_core_for_supported_rules():
     rules, strategy = make_rules(), BasicStrategy()
-    assert not resolve_engine(rules, strategy, needs_per_round=True).use_core
+    assert resolve_engine(rules, strategy, needs_per_round=True).use_core
+    with pytest.raises(RuntimeError, match="per-round output.*requires the CPU core"):
+        resolve_engine(rules, strategy, requested="gpu", needs_per_round=True)
 
 
 @needs_core
@@ -188,6 +191,18 @@ def test_simulate_python_fallback_produces_stats():
     assert run.stats.bet_sum == 200 * 10
 
 
+def test_simulate_python_fallback_can_collect_round_earnings():
+    rules = make_rules()
+    plain = simulate(rules, BasicStrategy(), 20, seed=7, engine="python")
+    traced = simulate(
+        rules, BasicStrategy(), 20, seed=7, engine="python", needs_per_round=True
+    )
+    assert traced.stats.report() == plain.stats.report()
+    assert plain.round_earnings is None
+    assert len(traced.round_earnings) == 20
+    assert sum(traced.round_earnings) == traced.stats.net_sum
+
+
 @needs_core
 def test_basic_strategy_resolves_to_fast_core():
     choice = resolve_engine(make_rules(), BasicStrategy(), requested="auto")
@@ -202,6 +217,64 @@ def test_simulate_fast_engine_round_count_and_determinism():
     assert a.engine == "fast"
     assert a.stats.n_rounds == 50_000
     assert a.stats.report() == b.stats.report()
+
+
+@needs_core
+def test_round_earnings_preserve_reports_and_order_across_cpu_shards():
+    rules = make_rules()
+    # The batch spans the 250,000-round shard boundary.
+    args = rules, CountingStrategy(num_decks=6), 251_000
+    plain = simulate(*args, seed=51, n_players=2, threads=1, engine="fast")
+    serial = simulate(*args, seed=51, n_players=2, threads=1, needs_per_round=True)
+    parallel = simulate(*args, seed=51, n_players=2, threads=2, needs_per_round=True)
+
+    assert plain.engine == serial.engine == parallel.engine == "fast"
+    assert plain.stats.report() == serial.stats.report() == parallel.stats.report()
+    assert serial.round_earnings == parallel.round_earnings
+    assert len(serial.round_earnings) == 251_000
+    assert sum(serial.round_earnings) == plain.stats.net_sum
+
+
+@needs_core
+def test_cli_vis_plots_the_same_seeded_fast_simulation(monkeypatch, capsys):
+    import sys
+
+    from cardsharp.blackjack import blackjack
+
+    plotted = []
+
+    class Graph:
+        def __init__(self, max_games):
+            assert max_games == 100
+
+        def plot_earnings(self, earnings):
+            plotted.extend(earnings)
+
+    monkeypatch.setattr(blackjack, "BlackjackGraph", Graph)
+    monkeypatch.setattr(blackjack.plt, "show", lambda: None)
+    monkeypatch.setattr(blackjack.plt, "ioff", lambda: None)
+    args = [
+        "blackjack",
+        "--simulate",
+        "--engine",
+        "fast",
+        "--num_games",
+        "100",
+        "--seed",
+        "51",
+    ]
+
+    def summary(extra_args):
+        monkeypatch.setattr(sys, "argv", args + extra_args)
+        blackjack.main()
+        output = capsys.readouterr().out
+        assert "Engine: Rust fast core" in output
+        return output.split("Simulation completed.\n")[1].split("\nDuration")[0]
+
+    plain = summary([])
+    assert summary(["--vis"]) == plain
+    assert len(plotted) == 100
+    assert f"Net Earnings: ${sum(plotted):,.2f}" in plain
 
 
 @needs_core

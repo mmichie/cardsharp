@@ -101,6 +101,7 @@ def simulate_batch(
     shuffle_count: int | None = None,
     conditional_settlement: bool = False,
     per_deal: bool = False,
+    collect_earnings: bool = False,
 ) -> dict: ...
 
 # True when the extension was compiled with the gpu feature; runtime

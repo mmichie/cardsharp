@@ -19,7 +19,7 @@ use rand_xoshiro::Xoshiro256PlusPlus;
 use rayon::prelude::*;
 
 #[cfg(feature = "python")]
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyMemoryError, PyValueError};
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 #[cfg(feature = "python")]
@@ -158,6 +158,31 @@ pub fn run_shard(
     shard_seed: u64,
     per_deal: bool,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
+    run_shard_with_earnings(
+        rules,
+        table,
+        batch,
+        counting,
+        shoe_options,
+        rounds,
+        shard_seed,
+        per_deal,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_shard_with_earnings(
+    rules: &Rules,
+    table: &StrategyTable,
+    batch: &BatchCfg,
+    counting: Option<&CountingConfig>,
+    shoe_options: &ShoeOptions,
+    rounds: u64,
+    shard_seed: u64,
+    per_deal: bool,
+    mut round_earnings: Option<&mut [f64]>,
+) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
     let rng = Xoshiro256PlusPlus::seed_from_u64(shard_seed);
     let mut shoe = Shoe::new(shoe_options.clone(), rng);
     let mut stats = SimStats::new();
@@ -169,14 +194,17 @@ pub fn run_shard(
         counting.map(|c| Counter::new(c.clone())),
         batch.always_insure,
     );
-    for _ in 0..rounds {
+    for i in 0..rounds {
         let remaining_before = shoe.cards_remaining();
         let players: Vec<PlayerRound> = (0..batch.n_players)
             .map(|_| PlayerRound::new(batch.round.initial_bankroll))
             .collect();
         let result = play_round(&mut shoe, rules, &batch.round, &mut decider, players)?;
         decider.finish_round(remaining_before, shoe.cards_remaining());
-        accumulate(&mut stats, &result);
+        let earnings = round_earnings
+            .as_deref_mut()
+            .map(|values| &mut values[i as usize]);
+        accumulate(&mut stats, &result, earnings);
         if let Some(d) = deals.as_mut() {
             // per_deal requires n_players == 1, so the round net (or its
             // Rao-Blackwellized version) IS player 0's net.
@@ -202,9 +230,11 @@ pub fn run_shard(
 /// net/initial_bet bucketed by (c1, c2, upcard) in solver card values,
 /// indexed `((lo-1)*10 + (hi-1))*10 + (up-1)` -- the raw material of the
 /// per-deal EV diagnostic (cardsharp/tools/deal_ev_diagnostic.py).
+/// With `collect_earnings=true`, "round_earnings" contains each round's
+/// realized net across all seats, in shard and round order.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false))]
+#[pyo3(signature = (rules, table, n_rounds, seed, n_players = 1, initial_bankroll = 1000.0, always_insure = false, threads = 0, counting = None, shuffle_type = "perfect", shuffle_count = None, conditional_settlement = false, per_deal = false, collect_earnings = false))]
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_batch<'py>(
     py: Python<'py>,
@@ -221,6 +251,7 @@ pub fn simulate_batch<'py>(
     shuffle_count: Option<u32>,
     conditional_settlement: bool,
     per_deal: bool,
+    collect_earnings: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_players < 1 {
         return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -252,9 +283,20 @@ pub fn simulate_batch<'py>(
         always_insure,
     };
 
+    let mut round_earnings = if collect_earnings {
+        let len = usize::try_from(n_rounds).map_err(|e| PyMemoryError::new_err(e.to_string()))?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|e| PyMemoryError::new_err(e.to_string()))?;
+        values.resize(len, 0.0);
+        Some(values)
+    } else {
+        None
+    };
     let (stats, deals) = py
         .detach(|| {
-            run_batch_cpu(
+            run_batch_cpu_with_earnings(
                 &rules,
                 &table,
                 &batch,
@@ -264,6 +306,7 @@ pub fn simulate_batch<'py>(
                 seed,
                 threads,
                 per_deal,
+                round_earnings.as_deref_mut(),
             )
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -272,12 +315,13 @@ pub fn simulate_batch<'py>(
     if let Some(d) = deals {
         out.set_item("per_deal", d.cells)?;
     }
+    if let Some(earnings) = round_earnings {
+        out.set_item("round_earnings", earnings)?;
+    }
     Ok(out)
 }
 
-/// The CPU batch loop shared by `simulate_batch` (via `py.detach`) and the
-/// GPU engine's exactness tests / fallback path: shard, run in parallel,
-/// fold in shard order.
+/// Run a CPU batch without collecting a per-round earnings series.
 #[allow(clippy::too_many_arguments)]
 pub fn run_batch_cpu(
     rules: &Rules,
@@ -290,24 +334,59 @@ pub fn run_batch_cpu(
     threads: usize,
     per_deal: bool,
 ) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
+    run_batch_cpu_with_earnings(
+        rules,
+        table,
+        batch,
+        counting,
+        shoe_options,
+        n_rounds,
+        seed,
+        threads,
+        per_deal,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_batch_cpu_with_earnings(
+    rules: &Rules,
+    table: &StrategyTable,
+    batch: &BatchCfg,
+    counting: Option<&CountingConfig>,
+    shoe_options: &ShoeOptions,
+    n_rounds: u64,
+    seed: u64,
+    threads: usize,
+    per_deal: bool,
+    round_earnings: Option<&mut [f64]>,
+) -> Result<(SimStats, Option<PerDealTable>), crate::shoe::OutOfCards> {
     let shards = shard_layout(n_rounds, seed);
     type ShardOut = (SimStats, Option<PerDealTable>);
     let run_all = || -> Result<Vec<ShardOut>, crate::shoe::OutOfCards> {
-        shards
-            .par_iter()
-            .map(|(rounds, shard_seed)| {
-                run_shard(
-                    rules,
-                    table,
-                    batch,
-                    counting,
-                    shoe_options,
-                    *rounds,
-                    *shard_seed,
-                    per_deal,
-                )
-            })
-            .collect()
+        let run = |&(rounds, shard_seed): &(u64, u64), earnings| {
+            run_shard_with_earnings(
+                rules,
+                table,
+                batch,
+                counting,
+                shoe_options,
+                rounds,
+                shard_seed,
+                per_deal,
+                earnings,
+            )
+        };
+        if let Some(earnings) = round_earnings.filter(|values| !values.is_empty()) {
+            // Each shard writes to its own slice in simulation order.
+            shards
+                .par_iter()
+                .zip_eq(earnings.par_chunks_mut(SHARD_ROUNDS as usize))
+                .map(|(shard, earnings)| run(shard, Some(earnings)))
+                .collect()
+        } else {
+            shards.par_iter().map(|shard| run(shard, None)).collect()
+        }
     };
     let shard_stats = if threads == 0 {
         run_all()?
@@ -331,15 +410,19 @@ pub fn run_batch_cpu(
     Ok((total, total_deals))
 }
 
-fn accumulate(stats: &mut SimStats, result: &RoundResult) {
+fn accumulate(stats: &mut SimStats, result: &RoundResult, earnings: Option<&mut f64>) {
     let winners: Vec<_> = result.players.iter().map(|p| p.winners.clone()).collect();
     stats.count_round(&winners);
 
     // Win/loss/draw counts above stay REALIZED; the financial estimator
     // uses the Rao-Blackwellized net when conditional settlement is on.
-    let net: f64 = result
-        .conditional_net
-        .unwrap_or_else(|| result.players.iter().map(|p| p.net()).sum());
+    let realized_net = || result.players.iter().map(PlayerRound::net).sum();
+    let net = if let Some(earnings) = earnings {
+        *earnings = realized_net();
+        result.conditional_net.unwrap_or(*earnings)
+    } else {
+        result.conditional_net.unwrap_or_else(realized_net)
+    };
     let initial: f64 = result.players.iter().map(|p| p.initial_bets).sum();
     let total: f64 = result.players.iter().map(|p| p.total_bets).sum();
     if initial > 0.0 {

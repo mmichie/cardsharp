@@ -51,6 +51,7 @@ class SimulationRun:
     engine: str  # "fast", "gpu", or "python"
     seed: int
     duration: float
+    round_earnings: list[float] | None = None
 
     @property
     def rounds_per_second(self) -> float:
@@ -104,8 +105,6 @@ def resolve_engine(
     blockers = []
     if not CORE_AVAILABLE:
         blockers.append("cardsharp-core extension not installed (uv sync --extra fast)")
-    if needs_per_round:
-        blockers.append("per-round output (--vis) requires the Python engine")
     if needs_cv and n_players > 1:
         blockers.append(
             "control variates with multiple players require the Python "
@@ -119,6 +118,8 @@ def resolve_engine(
         blockers.append(f"unknown shuffle_type '{shuffle_type}'")
 
     if requested == "gpu":
+        if needs_per_round:
+            blockers.append("per-round output (--vis) requires the CPU core")
         if needs_cv:
             blockers.append(
                 "control variates run on the CPU core's per-deal accumulator"
@@ -159,6 +160,7 @@ def run_fast_batch(
     shuffle_count=None,
     conditional_settlement: bool = False,
     use_gpu: bool = False,
+    round_earnings: list[float] | None = None,
 ) -> SimulationStats:
     """Run one batch on the Rust core and lift the report into stats.
 
@@ -175,6 +177,8 @@ def run_fast_batch(
     (``simulate_batch_gpu``), which produces the SAME report bit-for-bit
     for every configuration it accepts and raises for the rest
     (conditional settlement, CSM, >7 seats, non-quarter money values).
+    On the CPU, pass a list as ``round_earnings`` to collect each round's
+    realized net in simulation order.
     """
     table = encode_strategy_table(strategy, rules)
     counting = (
@@ -185,6 +189,8 @@ def run_fast_batch(
             "--engine gpu does not support conditional settlement (--cv); "
             "use --engine auto or fast"
         )
+    if use_gpu and round_earnings is not None:
+        raise ValueError("per-round output requires the CPU core")
     common = dict(
         seed=seed % (2**64),
         n_players=n_players,
@@ -204,13 +210,19 @@ def run_fast_batch(
                 f"--engine gpu is unavailable for this configuration: {e}"
             ) from e
     else:
+        earnings_option = (
+            {"collect_earnings": True} if round_earnings is not None else {}
+        )
         report = cardsharp_core.simulate_batch(
             make_core_rules(rules),
             table,
             num_rounds,
             conditional_settlement=conditional_settlement,
             **common,
+            **earnings_option,
         )
+    if round_earnings is not None:
+        round_earnings.extend(report.pop("round_earnings"))
     return SimulationStats.from_dict(report)
 
 
@@ -223,6 +235,8 @@ def run_fast_per_deal(
     conditional_settlement: bool = False,
     shuffle_type: str = "perfect",
     shuffle_count=None,
+    initial_bankroll: float = 1000,
+    round_earnings: list[float] | None = None,
 ):
     """Single-player batch with the core's per-deal accumulator.
 
@@ -239,18 +253,23 @@ def run_fast_per_deal(
     counting = (
         encode_counting_config(strategy) if type(strategy) is CountingStrategy else None
     )
+    earnings_option = {"collect_earnings": True} if round_earnings is not None else {}
     report = cardsharp_core.simulate_batch(
         make_core_rules(rules),
         table,
         num_rounds,
         seed=seed % (2**64),
+        initial_bankroll=initial_bankroll,
         threads=threads,
         counting=counting,
         shuffle_type=shuffle_type,
         shuffle_count=shuffle_count,
         conditional_settlement=conditional_settlement,
         per_deal=True,
+        **earnings_option,
     )
+    if round_earnings is not None:
+        round_earnings.extend(report.pop("round_earnings"))
     cells = report.pop("per_deal")
     return SimulationStats.from_dict(report), cells
 
@@ -313,6 +332,8 @@ def run_fast_cv(
     threads: int = 0,
     shuffle_type: str = "perfect",
     shuffle_count=None,
+    initial_bankroll: float = 1000,
+    round_earnings: list[float] | None = None,
 ):
     """Control-variate simulation on the fast core (single player).
 
@@ -329,6 +350,8 @@ def run_fast_cv(
         threads=threads,
         shuffle_type=shuffle_type,
         shuffle_count=shuffle_count,
+        initial_bankroll=initial_bankroll,
+        round_earnings=round_earnings,
     )
     return attach_cv_from_cells(stats, cells, deal_ev_table, mu_y)
 
@@ -388,6 +411,7 @@ def _run_python_batch(
     initial_bankroll: int = 1000,
     shuffle_type: str = "perfect",
     shuffle_count=None,
+    round_earnings: list[float] | None = None,
 ) -> SimulationStats:
     """Reference-engine loop, mirroring the CLI's --single_cpu path."""
     # Imported here so the facade never drags the full engine (and its
@@ -410,10 +434,12 @@ def _run_python_batch(
     agg = SimulationStats()
     io_interface = DummyIOInterface()
     for _ in range(num_rounds):
-        _net, _total, _initial, report, shoe = play_game(
+        net, _total, _initial, report, shoe = play_game(
             rules, io_interface, player_names, strategy, shoe, initial_bankroll
         )
         agg.merge(SimulationStats.from_dict(report))
+        if round_earnings is not None:
+            round_earnings.append(net)
     return agg
 
 
@@ -431,7 +457,7 @@ def simulate(
     shuffle_count=None,
     threads: int = 0,
 ) -> SimulationRun:
-    """Simulate ``num_rounds`` of blackjack on the best available engine."""
+    """Simulate blackjack, optionally returning each round's realized earnings."""
     if seed is None:
         seed = random.SystemRandom().randint(0, 2**63 - 1)
 
@@ -442,9 +468,11 @@ def simulate(
         needs_per_round=needs_per_round,
         needs_cv=needs_cv,
         shuffle_type=shuffle_type,
+        n_players=n_players,
     )
 
     start = time.perf_counter()
+    round_earnings = [] if needs_per_round else None
     if choice.use_core:
         stats = run_fast_batch(
             rules,
@@ -457,6 +485,7 @@ def simulate(
             shuffle_type,
             shuffle_count,
             use_gpu=choice.use_gpu,
+            round_earnings=round_earnings,
         )
         engine_used = "gpu" if choice.use_gpu else "fast"
     else:
@@ -469,8 +498,15 @@ def simulate(
             initial_bankroll,
             shuffle_type,
             shuffle_count,
+            round_earnings=round_earnings,
         )
         engine_used = "python"
     duration = time.perf_counter() - start
 
-    return SimulationRun(stats=stats, engine=engine_used, seed=seed, duration=duration)
+    return SimulationRun(
+        stats=stats,
+        engine=engine_used,
+        seed=seed,
+        duration=duration,
+        round_earnings=round_earnings,
+    )

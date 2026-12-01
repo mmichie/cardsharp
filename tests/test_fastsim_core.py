@@ -625,3 +625,20 @@ def test_per_deal_composes_with_conditional_settlement():
     he_cells = -sum(s for _, s, _ in cells) / 50_000
     he_report = -report["net_sum"] / report["bet_sum"]
     assert abs(he_cells - he_report) < 1e-12
+
+    traced = cardsharp_core.simulate_batch(
+        make_core_rules(rules),
+        table,
+        50_000,
+        seed=88,
+        per_deal=True,
+        conditional_settlement=True,
+        collect_earnings=True,
+    )
+    earnings = traced.pop("round_earnings")
+    assert traced == report
+    realized = cardsharp_core.simulate_batch(
+        make_core_rules(rules), table, 50_000, seed=88, collect_earnings=True
+    )
+    assert earnings == realized["round_earnings"]
+    assert sum(earnings) == realized["net_sum"]
