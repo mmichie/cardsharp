@@ -2,7 +2,6 @@ import csv
 import os
 
 from abc import ABC, abstractmethod
-from typing import Optional
 
 from cardsharp.blackjack.action import Action
 from cardsharp.common.card import Card, Rank
@@ -78,6 +77,7 @@ class BasicStrategy(Strategy):
     _STAND = Action.STAND
     _DOUBLE = Action.DOUBLE
     _DOUBLE_STAND = "DS"
+    _SPLIT_HIT = "PH"
     _SPLIT = Action.SPLIT
     _SURRENDER = Action.SURRENDER
 
@@ -237,12 +237,12 @@ class BasicStrategy(Strategy):
                 )
             return Action.HIT if Action.HIT in valid_actions else Action.STAND
 
-        if action == Action.SPLIT:
+        if action in (Action.SPLIT, self._SPLIT_HIT):
             if Action.SPLIT in valid_actions:
                 return Action.SPLIT
             # Can't split -- re-evaluate as the hard total.
             # E.g., 9,9 = Hard18 -> Stand, not Hit.
-            if dealer_idx is not None:
+            if action == Action.SPLIT and dealer_idx is not None:
                 v = player.current_hand.value()
                 if 4 <= v <= 21:
                     if hard_table is None:
@@ -554,66 +554,46 @@ class MartingaleStrategy(BasicStrategy):
 class AggressiveStrategy(BasicStrategy):
     """An aggressive strategy that hits more often and doubles down more frequently."""
 
-    def decide_action(self, player, dealer_up_card: Card, game=None) -> Action:
-        current_hand = player.current_hand
-        if current_hand.is_blackjack:
-            return Action.STAND
+    def _build_tables(self, strategy_file):
+        # The heuristic is independent of the basic strategy CSV.
+        self.hard_table = [
+            [self._total_choice(value, False, up) for up in range(2, 12)]
+            for value in range(4, 22)
+        ]
+        self.soft_table = [
+            [self._total_choice(value, True, up) for up in range(2, 12)]
+            for value in range(13, 22)
+        ]
+        self.pair_table = [
+            [self._pair_choice(rank, up) for up in range(2, 12)]
+            for rank in range(2, 12)
+        ]
 
-        for action_method in (
-            self._decide_on_split,
-            self._decide_on_double,
-            self._decide_on_stand_or_hit,
-        ):
-            action = action_method(current_hand, dealer_up_card)
-            if action is not None:
-                return action
+    def _tables_for_rules(self, rules):
+        return self.hard_table, self.soft_table, self.pair_table
 
-        return Action.HIT
-
-    def _decide_on_split(self, current_hand, dealer_up_card: Card) -> Optional[Action]:
-        if not current_hand.can_split:
-            return None
-
-        player_rank = current_hand.cards[0].rank
-        dealer_rank = get_blackjack_value(dealer_up_card.rank)
-
-        if player_rank in (Rank.ACE, Rank.EIGHT):
-            return Action.SPLIT
-        if player_rank in (Rank.TWO, Rank.THREE, Rank.SIX, Rank.SEVEN) and dealer_rank <= 7:
-            return Action.SPLIT
-        if player_rank == Rank.NINE and dealer_rank <= 9 and dealer_rank != 7:
-            return Action.SPLIT
-        return None
-
-    def _decide_on_double(self, current_hand, dealer_up_card: Card) -> Optional[Action]:
-        if not current_hand.can_double:
-            return None
-
-        hand_value = current_hand.value()
-        dealer_rank = get_blackjack_value(dealer_up_card.rank)
-
-        if 9 <= hand_value <= 11 and dealer_rank <= 9:
-            return Action.DOUBLE
-        if current_hand.is_soft and 13 <= hand_value <= 18 and dealer_rank <= 6:
-            return Action.DOUBLE
-        return None
-
-    def _decide_on_stand_or_hit(self, current_hand, dealer_up_card: Card) -> Action:
-        hand_value = current_hand.value()
-        dealer_rank = get_blackjack_value(dealer_up_card.rank)
-
-        if current_hand.is_soft:
-            if hand_value <= 17:
-                return Action.HIT
-            if hand_value == 18 and dealer_rank >= 9:
-                return Action.HIT
-            return Action.STAND
+    def _total_choice(self, value, soft, up):
+        if soft:
+            hit = value <= 17 or (value == 18 and up >= 9)
+            double = 13 <= value <= 18 and up <= 6
         else:
-            if hand_value <= 11:
-                return Action.HIT
-            if 12 <= hand_value <= 16 and dealer_rank >= 7:
-                return Action.HIT
-            return Action.STAND
+            hit = value <= 11 or (12 <= value <= 16 and up >= 7)
+            double = 9 <= value <= 11 and up <= 9
+
+        if double:
+            return Action.DOUBLE if hit else self._DOUBLE_STAND
+        return Action.HIT if hit else Action.STAND
+
+    def _pair_choice(self, rank, up):
+        if rank == 11:  # A,A is soft 12 when splitting is unavailable.
+            return self._SPLIT_HIT
+        if (
+            rank == 8
+            or (rank in (2, 3, 6, 7) and up <= 7)
+            or (rank == 9 and up <= 9 and up != 7)
+        ):
+            return Action.SPLIT
+        return self.hard_table[2 * rank - 4][up - 2]
 
 
 # ---------------------------------------------------------------------------

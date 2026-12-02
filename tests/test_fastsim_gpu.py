@@ -31,7 +31,11 @@ if not _GPU_OK:
 import json  # noqa: E402
 
 from cardsharp.blackjack.rules import Rules  # noqa: E402
-from cardsharp.blackjack.strategy import BasicStrategy, CountingStrategy  # noqa: E402
+from cardsharp.blackjack.strategy import (  # noqa: E402
+    AggressiveStrategy,
+    BasicStrategy,
+    CountingStrategy,
+)
 from cardsharp.fastsim import (  # noqa: E402
     encode_counting_config,
     encode_strategy_table,
@@ -73,6 +77,12 @@ def _assert_reports_identical(cpu, gpu, label):
     "label,rules_kwargs,strategy_factory,batch_kwargs",
     [
         ("basic-6d", dict(min_bet=10, max_bet=1000), BasicStrategy, {}),
+        (
+            "aggressive-tight-bankroll",
+            dict(min_bet=10, max_bet=1000),
+            AggressiveStrategy,
+            {"initial_bankroll": 10.0},
+        ),
         (
             "basic-peek-s17-das",
             dict(

@@ -30,6 +30,7 @@ from cardsharp.blackjack.action import Action  # noqa: E402
 from cardsharp.blackjack.decision_logger import decision_logger  # noqa: E402
 from cardsharp.blackjack.rules import Rules  # noqa: E402
 from cardsharp.blackjack.strategy import (  # noqa: E402
+    AggressiveStrategy,
     BasicStrategy,
     CountingStrategy,
     MartingaleStrategy,
@@ -621,6 +622,55 @@ def test_table_maximum_caps_opening_wager(bankroll, actions, net, consumed):
     assert record.players[0].initial_bet == 10
     assert record.players[0].net == net
     assert record.cards_consumed == consumed
+
+
+@pytest.mark.parametrize(
+    "cards,bankroll,allow_split,actions,net",
+    [
+        pytest.param(
+            [5, 6, 6, 10, 2, 10, 10, 10], 20, True, ["double"], 20, id="funded-double"
+        ),
+        pytest.param(
+            [5, 6, 6, 10, 2, 10, 10, 10],
+            10,
+            True,
+            ["hit", "stand"],
+            10,
+            id="unfunded-double",
+        ),
+        pytest.param(
+            [1, 6, 1, 10, 8, 10, 10, 10],
+            100,
+            False,
+            ["hit", "stand"],
+            10,
+            id="blocked-ace-split",
+        ),
+        pytest.param(
+            [1, 6, 7, 10, 10, 10, 10, 10],
+            10,
+            True,
+            ["stand"],
+            10,
+            id="unfunded-soft-double",
+        ),
+    ],
+)
+def test_aggressive_strategy_uses_legal_fallbacks(
+    cards, bankroll, allow_split, actions, net
+):
+    rules = make_rules(allow_split=allow_split)
+    strategy = AggressiveStrategy()
+    assert assert_streams_match(rules, strategy, cards, bankroll=bankroll) == 1
+    [record] = cardsharp_core.play_card_stream(
+        make_core_rules(rules),
+        encode_strategy_table(strategy, rules),
+        bytes(cards),
+        initial_bankroll=bankroll,
+    )
+    assert record.players[0].actions == [actions]
+    assert record.players[0].net == net
+    assert record.cards_consumed == (5 if actions == ["stand"] else 6)
 
 
 def test_martingale_can_double_at_the_opening_table_maximum():

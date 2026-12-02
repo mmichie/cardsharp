@@ -3,11 +3,9 @@
 The Rust core consumes strategy charts as a flat 370-byte table -- 18 hard
 rows (totals 4-21), 9 soft rows (13-21), and 10 pair rows (2-9, ten-value,
 ace), each with 10 dealer-upcard columns (2-9, ten, ace). Cell bytes:
-0=Hit, 1=Stand, 2=Double, 3=DoubleStand, 4=Split, 5=Surrender.
+0=Hit, 1=Stand, 2=Double, 3=DoubleStand, 4=Split, 5=Surrender, 6=SplitHit.
 
-The CSV charts and the solver remain the single source of truth for what
-the strategy says; this module only flattens the tables BasicStrategy has
-already built.
+The strategy builds the tables. This module flattens them for the core.
 """
 
 from cardsharp.blackjack.action import Action
@@ -31,6 +29,7 @@ _CELL_CODES = {
     "DS": 3,  # BasicStrategy's _DOUBLE_STAND string sentinel
     Action.SPLIT: 4,
     Action.SURRENDER: 5,
+    "PH": 6,  # Split if allowed, otherwise hit.
 }
 
 

@@ -238,8 +238,23 @@ def test_unknown_shuffle_type_falls_back():
 
 
 def test_requested_fast_raises_with_blockers():
+    class CustomStrategy(BasicStrategy):
+        pass
+
     with pytest.raises(RuntimeError, match="not table-encodable"):
-        resolve_engine(make_rules(), AggressiveStrategy(), requested="fast")
+        resolve_engine(make_rules(), CustomStrategy(), requested="fast")
+
+
+@needs_core
+def test_aggressive_strategy_runs_on_rust_cpu():
+    rules, strategy = make_rules(), AggressiveStrategy()
+    assert strategy_is_encodable(strategy)
+    assert resolve_engine(rules, strategy).use_core
+    run = simulate(rules, strategy, 10_000, seed=51, engine="fast")
+    basic = simulate(rules, BasicStrategy(), 10_000, seed=51, engine="fast")
+    assert run.engine == "fast"
+    assert run.stats.n_rounds == 10_000
+    assert run.stats.report() != basic.stats.report()
 
 
 def test_simulate_python_fallback_produces_stats():

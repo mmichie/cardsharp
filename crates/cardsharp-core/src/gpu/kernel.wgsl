@@ -115,6 +115,7 @@ const T_DOUBLE: u32 = 2u;
 const T_DOUBLE_STAND: u32 = 3u;
 const T_SPLIT: u32 = 4u;
 const T_SURRENDER: u32 = 5u;
+const T_SPLIT_HIT: u32 = 6u;
 
 // ---------------------------------------------------------------------
 // Per-thread round state. Hand slots are seat*4 + hand (max_hands <= 4,
@@ -411,12 +412,12 @@ fn decide_table(i: u32, up_code: u32, valid: u32) -> u32 {
         }
         return A_STAND;
     }
-    if chosen == T_SPLIT {
+    if chosen == T_SPLIT || chosen == T_SPLIT_HIT {
         if valid_has(valid, A_SPLIT) {
             return A_SPLIT;
         }
         let v = hval(i);
-        if v >= 4u && v <= 21u {
+        if chosen == T_SPLIT && v >= 4u && v <= 21u {
             let hard_action = cell_as_action(table_byte((v - 4u) * 10u + dealer_idx));
             if hard_action != 255u && valid_has(valid, hard_action) {
                 return hard_action;

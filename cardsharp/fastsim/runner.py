@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 from cardsharp.blackjack.stats import SimulationStats
 from cardsharp.blackjack.strategy import (
+    AggressiveStrategy,
     BasicStrategy,
     CountingStrategy,
     MartingaleStrategy,
@@ -66,12 +67,12 @@ class SimulationRun:
 def strategy_is_encodable(strategy) -> bool:
     """True if the core can reproduce this strategy exactly.
 
-    The CPU core accepts BasicStrategy and SolverStrategy tables, including
-    the solver's optional opening-deal choices. CountingStrategy also
+    The CPU core accepts BasicStrategy, AggressiveStrategy and SolverStrategy
+    tables, including the solver's optional opening-deal choices. CountingStrategy
     passes a CountingConfig (Hi-Lo count, bet ramp, Illustrious 18 deviations).
     MartingaleStrategy uses settled per-seat wagers on the CPU core.
     """
-    if type(strategy) is BasicStrategy:
+    if type(strategy) in (BasicStrategy, AggressiveStrategy):
         return True
     if type(strategy) is SolverStrategy:
         return True

@@ -50,8 +50,8 @@ impl Action {
     }
 }
 
-/// A cell in the strategy chart. `DoubleStand` is the chart's "DS"
-/// (double if allowed, otherwise stand); it is never a playable action.
+/// A cell in the strategy chart. DoubleStand and SplitHit encode a
+/// preferred action and a fallback when that action is unavailable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAction {
     Hit,
@@ -60,6 +60,7 @@ pub enum TableAction {
     DoubleStand,
     Split,
     Surrender,
+    SplitHit,
 }
 
 impl TableAction {
@@ -71,6 +72,7 @@ impl TableAction {
             3 => TableAction::DoubleStand,
             4 => TableAction::Split,
             5 => TableAction::Surrender,
+            6 => TableAction::SplitHit,
             _ => return Err(InvalidTable::BadCell(byte)),
         })
     }
@@ -85,7 +87,7 @@ impl TableAction {
             TableAction::Double => Some(Action::Double),
             TableAction::Split => Some(Action::Split),
             TableAction::Surrender => Some(Action::Surrender),
-            TableAction::DoubleStand => None,
+            TableAction::DoubleStand | TableAction::SplitHit => None,
         }
     }
 }
@@ -280,14 +282,14 @@ impl StrategyTable {
                     Action::Stand
                 }
             }
-            TableAction::Split => {
+            TableAction::Split | TableAction::SplitHit => {
                 if valid.split {
                     return Action::Split;
                 }
                 // Cannot split: re-evaluate as the hard total (9,9 = hard
                 // 18 -> stand, not hit).
                 let v = hand.value();
-                if (4..=21).contains(&v) {
+                if chosen == TableAction::Split && (4..=21).contains(&v) {
                     let hard_action = self.hard[(v - 4) as usize][dealer_idx];
                     if let Some(action) = hard_action.as_action()
                         && valid.contains(action)
