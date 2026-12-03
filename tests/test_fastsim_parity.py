@@ -72,10 +72,19 @@ class AlwaysInsureStrategy(BasicStrategy):
         return True
 
 
+class StreamExhausted(IndexError):
+    """The fixed stream cannot supply another card."""
+
+
+class FixedStreamShoe(Shoe):
+    def _reshuffle_discards_mid_round(self):
+        raise StreamExhausted
+
+
 def python_stream(rules, strategy, codes, n_players=1, bankroll=1000):
     """Play rounds from a fixed card sequence through the Python engine."""
     player_names = [f"P{i}" for i in range(n_players)]
-    shoe = Shoe(num_decks=rules.num_decks, penetration=1.0)
+    shoe = FixedStreamShoe(num_decks=rules.num_decks, penetration=1.0)
     shoe.cards = [Card(Suit.SPADES, Rank(c)) for c in codes]
     shoe.next_card_index = 0
     shoe.total_cards = len(shoe.cards)
@@ -87,7 +96,7 @@ def python_stream(rules, strategy, codes, n_players=1, bankroll=1000):
             net, total, initial, report, shoe = play_game(
                 rules, DummyIOInterface(), player_names, strategy, shoe, bankroll
             )
-        except IndexError:
+        except StreamExhausted:
             break  # exhausted mid-round
         rounds.append(
             {
@@ -140,21 +149,35 @@ def rust_stream(
 def assert_streams_match(
     rules, strategy, codes, n_players=1, bankroll=1000, always_insure=False, context=""
 ):
-    py = python_stream(rules, strategy, codes, n_players, bankroll)
-    rs = rust_stream(rules, strategy, codes, n_players, bankroll, always_insure)
-    # The Python shoe recycles discards at exhaustion while the stream
-    # stops, so only the common prefix is comparable.
-    compared = min(len(py), len(rs))
-    for i in range(compared):
-        assert py[i] == rs[i], (
-            f"{context} round {i} diverged:\n  python={py[i]}\n  rust=  {rs[i]}\n"
-            f"  codes={codes}"
-        )
-    return compared
+    try:
+        py = python_stream(rules, strategy, codes, n_players, bankroll)
+        rs = rust_stream(rules, strategy, codes, n_players, bankroll, always_insure)
+        # Python conservatively stops starting rounds near the end of the shoe.
+        # Rust may finish additional rounds with the cards that remain.
+        for i, expected in enumerate(py):
+            actual = rs[i] if i < len(rs) else None
+            assert (
+                expected == actual
+            ), f"round {i} diverged:\n  python={expected}\n  rust=  {actual}"
+    except Exception as exc:
+        exc.add_note(f"{context}\n  codes={codes}")
+        raise
+    return len(py)
 
 
 def weighted_codes(rng, n, weights):
     return rng.choices(range(1, 14), weights=weights, k=n)
+
+
+def fuzz_rng(seed, trials):
+    master_seed = os.environ.get("CARDSHARP_PARITY_SEED")
+    if master_seed is None:
+        return random.Random(seed), trials, f"seed={seed}"
+    return (
+        random.Random(f"{int(master_seed)}:{seed}"),
+        trials * 20,
+        f"CARDSHARP_PARITY_SEED={master_seed}, case seed={seed}",
+    )
 
 
 # Rank weights designed to hammer rare paths: aces and eights force
@@ -300,6 +323,7 @@ FUZZ_CONFIGS = [
         id="bonus-payouts-inert",
     ),
     pytest.param({"num_decks": 1}, UNIFORM, False, 1, 1000, 150, 115, id="one-deck"),
+    pytest.param({"num_decks": 1}, None, False, 1, 1000, 150, 123, id="shuffled-deck"),
     pytest.param({}, SPLIT_HEAVY, False, 1, 15, 200, 116, id="broke-player"),
     pytest.param({}, SPLIT_HEAVY, False, 1, 25, 150, 117, id="one-double-only"),
     pytest.param({}, UNIFORM, False, 3, 1000, 150, 118, id="three-players"),
@@ -324,11 +348,15 @@ def test_stream_parity_fuzz(
 ):
     rules = make_rules(**overrides)
     strategy = AlwaysInsureStrategy() if always_insure else BasicStrategy()
-    rng = random.Random(seed)
+    rng, trials, seed_context = fuzz_rng(seed, trials)
     cards_per_trial = 40 + 30 * n_players
     compared = 0
     for trial in range(trials):
-        codes = weighted_codes(rng, cards_per_trial, weights)
+        if weights is None:
+            codes = list(range(1, 14)) * 4
+            rng.shuffle(codes)
+        else:
+            codes = weighted_codes(rng, cards_per_trial, weights)
         compared += assert_streams_match(
             rules,
             strategy,
@@ -336,9 +364,10 @@ def test_stream_parity_fuzz(
             n_players,
             bankroll,
             always_insure,
-            context=f"trial {trial}",
+            context=f"{seed_context}, trial {trial}, overrides={overrides}, "
+            f"players={n_players}, bankroll={bankroll}, always_insure={always_insure}",
         )
-    assert compared >= trials  # several rounds per trial expected
+    assert compared >= trials, seed_context  # several rounds per trial expected
 
 
 # Drives the running count strongly positive: bet ramp, stand/double
@@ -368,15 +397,18 @@ def test_counting_stream_parity_fuzz(overrides, weights, trials, seed):
     both engines. Streams are long so the count evolves across rounds;
     the strategy is fresh per trial (its count is stateful)."""
     rules = make_rules(**overrides)
-    rng = random.Random(seed)
+    rng, trials, seed_context = fuzz_rng(seed, trials)
     compared = 0
     for trial in range(trials):
         codes = weighted_codes(rng, 120, weights)
         strategy = CountingStrategy(num_decks=rules.num_decks)
         compared += assert_streams_match(
-            rules, strategy, codes, context=f"counting trial {trial}"
+            rules,
+            strategy,
+            codes,
+            context=f"{seed_context}, counting trial {trial}, overrides={overrides}",
         )
-    assert compared > trials * 3  # long streams: several rounds per trial
+    assert compared > trials * 3, seed_context  # several rounds per long stream
 
 
 def test_counting_bet_ramp_rises_with_the_count():

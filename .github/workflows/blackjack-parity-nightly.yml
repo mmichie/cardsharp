@@ -1,0 +1,37 @@
+name: Nightly blackjack parity
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Integer seed to replay a previous run (blank generates a new seed)'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/cardsharp-core
+      - name: Build Python and Rust test environment
+        run: uv sync --locked --python 3.14 --extra dev --extra fast
+      - name: Compare randomized card streams
+        env:
+          REPLAY_SEED: ${{ inputs.seed }}
+        run: |
+          CARDSHARP_PARITY_SEED="$(uv run --no-sync python -c 'import os, secrets; seed = os.environ["REPLAY_SEED"]; print(int(seed) if seed else secrets.randbits(64))')"
+          export CARDSHARP_PARITY_SEED
+          printf 'CARDSHARP_PARITY_SEED=%s\n' "$CARDSHARP_PARITY_SEED"
+          uv run --no-sync python -c 'import cardsharp_core'
+          uv run --no-sync python -m pytest -c pytest.ini -o addopts='' -x -v \
+            tests/test_fastsim_parity.py -k stream_parity_fuzz
