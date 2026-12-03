@@ -2,15 +2,8 @@
 """
 Advanced Blackjack Rule Verification Tool
 
-This utility script performs comprehensive verification of blackjack rules implementation
-by running simulations and validating game behavior against expected outcomes.
-
-Features:
-- Validates correct dealer behavior (hitting/standing)
-- Verifies all player options work as expected
-- Checks correct payouts for all game outcomes
-- Tracks statistical performance for analysis
-- Supports all standard rule variations
+Play classic blackjack through the Rust session engine and verify dealer
+draws, player options, and settlement against the configured rules.
 
 Examples:
     # Basic verification with dealer hitting soft 17
@@ -29,18 +22,146 @@ Examples:
 """
 
 import argparse
+import math
 import statistics
 import time
 from collections import Counter
+from types import SimpleNamespace
 
-from cardsharp.blackjack.rules import Rules
-from cardsharp.blackjack.blackjack import BlackjackGame
-from cardsharp.common.io_interface import DummyIOInterface
-from cardsharp.common.shoe import Shoe
-from cardsharp.blackjack.actor import Player
-from cardsharp.blackjack.strategy import BasicStrategy
 from cardsharp.blackjack.action import Action
-from cardsharp.blackjack.state import PlacingBetsState
+from cardsharp.blackjack.hand import BlackjackHand
+from cardsharp.blackjack.rules import Rules
+from cardsharp.blackjack.strategy import BasicStrategy
+from cardsharp.common.card import Card, Rank, Suit
+from cardsharp.fastsim import open_session
+
+
+BANKROLL = 1000.0
+CARDS = {rank.value: Card(Suit.SPADES, rank) for rank in Rank if rank != Rank.JOKER}
+
+
+def _hand(codes, *, is_split=False):
+    hand = BlackjackHand(is_split=is_split)
+    for code in codes:
+        hand.add_card(CARDS[code])
+    return hand
+
+
+def _check_dealer(rules, cards, needs_total):
+    dealer = _hand(cards[:2])
+    violations = []
+    for code in cards[2:]:
+        if not needs_total or not rules.should_dealer_hit(dealer):
+            violations.append(f"Dealer drew on {dealer.value()} when play should stop")
+        dealer.add_card(CARDS[code])
+    if needs_total and rules.should_dealer_hit(dealer):
+        violations.append(f"Dealer stopped on {dealer.value()} when a hit was required")
+    return dealer, violations
+
+
+def _check_settlement(rules, player, hands, dealer, surrendered, bet):
+    expected_wager = bet
+    expected_net = -bet / 2 if surrendered else 0.0
+    winners = []
+    if not surrendered:
+        expected_wager = 0.0
+        for hand, actions in zip(hands, player.actions, strict=True):
+            stake = 2 * bet if "double" in actions else bet
+            expected_wager += stake
+            if hand.is_blackjack or dealer.is_blackjack:
+                comparison = hand.is_blackjack - dealer.is_blackjack
+            elif hand.value() > 21:
+                comparison = -1
+            elif dealer.value() > 21:
+                comparison = 1
+            else:
+                comparison = hand.value() - dealer.value()
+            if comparison > 0:
+                winners.append("player")
+                expected_net += stake * (
+                    rules.blackjack_payout if hand.is_blackjack else 1
+                )
+            elif comparison < 0:
+                winners.append("dealer")
+                expected_net -= stake
+            else:
+                winners.append("draw")
+
+    violations = []
+    if not surrendered and player.winners != winners:
+        violations.append(f"Expected hand outcomes {winners}, got {player.winners}")
+    for label, actual, expected in (
+        ("opening wager", player.initial_bet, bet),
+        ("total wager", player.total_bet, expected_wager),
+        ("net payout", player.net, expected_net),
+    ):
+        if not math.isclose(actual, expected, rel_tol=0, abs_tol=1e-8):
+            violations.append(f"Expected {label} ${expected:.2f}, got ${actual:.2f}")
+    return violations
+
+
+def play_verified_round(session, rules, strategy, bet, *, force_surrender=False):
+    """Drive one round with a fresh bankroll and audit the Rust results."""
+    game = SimpleNamespace(rules=rules)
+    step = session.begin_round([bet], bankrolls=[BANKROLL])
+    surrendered = False
+    option_violations = []
+    while step.phase != "round_over":
+        if step.phase == "insurance":
+            step = session.apply("decline")  # Basic strategy declines insurance.
+            continue
+
+        seat = step.players[step.seat]
+        index = step.hand_index
+        hand = _hand(seat.hands[index], is_split=len(seat.hands) > 1)
+        valid = [Action(name) for name in step.valid_actions]
+        if step.phase == "decision":
+            affordable = seat.money >= seat.bets[index]
+            split_ace = hand.is_split and hand.cards[0].rank == Rank.ACE
+            expected_options = {
+                Action.DOUBLE: affordable
+                and not split_ace
+                and rules.can_double_down(hand),
+                Action.SPLIT: affordable
+                and rules.can_split(hand)
+                and rules.can_split_more(len(seat.hands)),
+                Action.SURRENDER: len(hand.cards) == 2
+                and rules.can_surrender(hand, not seat.actions[index]),
+            }
+            for action, expected in expected_options.items():
+                if (action in valid) != expected:
+                    offer = "missing" if expected else "unexpected"
+                    option_violations.append(
+                        f"Hand {index + 1} had {offer} {action.value} option"
+                    )
+
+        if force_surrender and Action.SURRENDER in valid:
+            action = Action.SURRENDER
+        else:
+            player = SimpleNamespace(current_hand=hand, valid_actions=valid)
+            action = strategy.decide_action(player, CARDS[step.dealer_cards[0]], game)
+        surrendered |= action == Action.SURRENDER
+        step = session.apply(action.value)
+
+    result = step.result
+    player = result.players[0]
+    hands = [_hand(codes, is_split=len(player.hands) > 1) for codes in player.hands]
+    needs_total = not surrendered and any(
+        not hand.is_blackjack and hand.value() <= 21 for hand in hands
+    )
+    dealer, dealer_violations = _check_dealer(rules, result.dealer_cards, needs_total)
+    payout_violations = _check_settlement(
+        rules, player, hands, dealer, surrendered, bet
+    )
+    return (
+        result,
+        surrendered,
+        {
+            "dealer": dealer_violations,
+            "player_option": option_violations,
+            "payout": payout_violations,
+        },
+    )
 
 
 def main():
@@ -150,11 +271,21 @@ def main():
 
     args = parser.parse_args()
 
-    # Set random seed if provided
-    if args.seed is not None:
-        import random
+    if args.num_games < 1:
+        parser.error("--num_games must be positive")
+    if not (math.isfinite(args.max_bet) and 0 < args.min_bet <= args.max_bet):
+        parser.error("bet limits must be finite and 0 < min_bet <= max_bet")
+    if args.min_bet > BANKROLL:
+        parser.error(
+            f"--min_bet must be at most the verification bankroll of ${BANKROLL:.2f}"
+        )
 
-        random.seed(args.seed)
+    odd_bet = math.ceil(args.min_bet)
+    odd_bet += 1 - odd_bet % 2
+    if args.test_odd_bets and odd_bet > min(args.max_bet, BANKROLL):
+        parser.error(
+            "--test_odd_bets needs an affordable odd whole-dollar bet within the limits"
+        )
 
     # Create rules based on arguments
     rules = Rules(
@@ -175,6 +306,7 @@ def main():
         allow_resplitting=args.allow_resplitting,
         dealer_peek=True,
         use_csm=args.use_csm,
+        penetration=args.penetration,
         max_splits=args.max_splits,
         insurance_payout=args.insurance_payout,
     )
@@ -194,333 +326,81 @@ def main():
     print(f"  Continuous shuffling: {rules.use_csm}")
     print(f"  Bet limits: ${rules.min_bet}-${rules.max_bet}")
 
-    # Create statistics tracking
-    from typing import Dict, Any, List
-    stats: Dict[str, Any] = {
-        # Game outcomes
-        "player_wins": 0,
-        "dealer_wins": 0,
-        "pushes": 0,
-        "player_blackjacks": 0,
-        "dealer_blackjacks": 0,
-        "surrenders": 0,
-        # Player actions
-        "hits": 0,
-        "stands": 0,
-        "doubles": 0,
-        "splits": 0,
-        "split_hands": 0,
-        "insurance": 0,
-        "player_busts": 0,
-        # Dealer stats
-        "dealer_busts": 0,
-        "dealer_final_values": [],
-        "dealer_soft_hands": 0,
-        # Financial stats
-        "total_bets": 0,
-        "net_winnings": 0,
-        "max_bankroll": 1000,
-        "min_bankroll": 1000,
-        # Rule validation
-        "dealer_violations": 0,
-        "player_option_violations": 0,
-        "payout_violations": 0,
-    }
+    stats = Counter()
+    stats["max_bankroll"] = stats["min_bankroll"] = BANKROLL
+    dealer_values = []
+    strategy = BasicStrategy()
+    try:
+        session = open_session(rules, bankroll=BANKROLL, seed=args.seed)
+    except (RuntimeError, ValueError) as exc:
+        parser.error(str(exc))
 
-    # Create a dummy IO interface
-    io_interface = DummyIOInterface()
-
-    # Track rule violation stats
-
-    # Start timing and initialize the shoe
-    start_time = time.time()
-    shoe = Shoe(
-        num_decks=rules.num_decks, penetration=args.penetration, use_csm=rules.use_csm
-    )
-    for game_num in range(args.num_games):
-        if not args.summary_only:
-            print(f"\nGame {game_num+1}/{args.num_games}:")
-
-        # Create new game instance
-        game = BlackjackGame(rules=rules, io_interface=io_interface, shoe=shoe)
-
-        # Create an advanced strategy that respects the game rules
-        class RuleAwareStrategy(BasicStrategy):
-            def __init__(self, rules):
-                super().__init__()
-                self.rules = rules
-                self.action_history = []
-
-            def decide_action(self, player, dealer_up_card, game=None):
-                # Only force surrender if it's allowed by the rules AND the option is in valid_actions
-                if (
-                    args.force_surrender_test
-                    and self.rules.allow_surrender  # Must be enabled in the rules
-                    and len(player.current_hand.cards) == 2
-                    and Action.SURRENDER
-                    in player.valid_actions  # Must be a valid action
-                    and
-                    # Only surrender about 30% of the time to avoid skewing stats too much
-                    game_num % 3 == 0
-                ):
-                    action = Action.SURRENDER
-                else:
-                    action = super().decide_action(player, dealer_up_card, game)
-
-                # Track all actions for statistics
-                self.action_history.append(action)
-
-                # Override decisions that don't match the rules
-                if (
-                    action == Action.DOUBLE
-                    and player.current_hand.is_split
-                    and not self.rules.allow_double_after_split
-                ):
-                    # Return STAND if we can't double after split
-                    return Action.STAND
-
-                # Handle surrender restrictions
-                if action == Action.SURRENDER and not self.rules.allow_surrender:
-                    return Action.STAND
-
-                # Handle split restrictions
-                if (
-                    action == Action.SPLIT
-                    and not self.rules.allow_resplitting
-                    and player.current_hand.is_split
-                ):
-                    return Action.STAND
-
-                return action
-
-            def get_action_counts(self):
-                """Return counts of each action type taken"""
-                return Counter(self.action_history)
-
-        # Add player with the rule-aware strategy
-        player = Player("Player1", io_interface, RuleAwareStrategy(rules))
-        game.add_player(player)
-
-        # Determine bet amount - use odd bet for testing surrender if specified
-        bet_amount = args.min_bet
-        if args.test_odd_bets and game_num % 3 == 0:  # Every third game, use an odd bet
-            # Test with different odd-numbered bets: 15, 25, 35, etc.
-            bet_amount = args.min_bet + 5 + (10 * (game_num % 5))
+    print("Engine: Rust session")
+    start_time = time.perf_counter()
+    try:
+        for game_num in range(args.num_games):
+            test_round = game_num % 3 == 0
+            bet = odd_bet if args.test_odd_bets and test_round else rules.min_bet
             if not args.summary_only:
                 print(
-                    f"  Using odd bet amount: ${bet_amount:.2f} to test surrender payout exactness"
+                    f"\nGame {game_num + 1}/{args.num_games} (opening bet ${bet:.2f})"
                 )
 
-        # Record initial state
-        initial_money = player.money
-
-        # Create a custom PlacingBetsState to use our bet amount
-        class CustomPlacingBetsState(PlacingBetsState):
-            def place_bet(self, game, player, amount):
-                """Override to use our custom bet amount"""
-                min_bet = game.rules.min_bet
-                player.place_bet(bet_amount, min_bet)
-                game.io_interface.output(
-                    f"{player.name} has placed a bet of {bet_amount}."
-                )
-
-        # Play a round - wrap in try/except to handle any strategy errors
-        game.set_state(CustomPlacingBetsState())
-        try:
-            game.play_round()
-        except Exception as e:
-            print(f"  Game error: {str(e)}")
-            # If error occurs, we still want to continue to the next game
-            continue
-
-        # Get player's final status and financial results
-        final_money = player.money
-        game_profit = final_money - initial_money
-
-        # Update general stats
-        stats["total_bets"] += args.min_bet  # Simplified
-        stats["net_winnings"] += game_profit
-        stats["max_bankroll"] = max(stats["max_bankroll"], final_money)
-        stats["min_bankroll"] = min(stats["min_bankroll"], final_money)
-
-        # Check for blackjack
-        if player.blackjack:
-            stats["player_blackjacks"] += 1
-
-            # Verify blackjack payout
-            # For blackjack, player gets their original bet back PLUS winnings (bet * payout ratio)
-            expected_payout = bet_amount + (bet_amount * rules.blackjack_payout)
-            expected_profit = (
-                expected_payout - bet_amount
-            )  # Profit = payout minus original bet
-
-            if abs(game_profit - expected_profit) > 0.001:
-                if not args.summary_only:
-                    print(
-                        f"  VIOLATION: Incorrect blackjack payout. Expected profit: ${expected_profit:.2f}, Got: ${game_profit:.2f}"
-                    )
-                    print(
-                        f"  For a ${bet_amount:.2f} bet with {rules.blackjack_payout}:1 payoff, player should receive ${expected_payout:.2f} total"
-                    )
-                    print(
-                        f"  (original bet ${bet_amount:.2f} + winnings ${bet_amount * rules.blackjack_payout:.2f})"
-                    )
-                stats["payout_violations"] += 1
-            elif not args.summary_only:
-                print(
-                    f"  Correct blackjack payout: ${game_profit:.2f} profit on ${bet_amount:.2f} bet"
-                )
-
-        # Check for splits
-        if len(player.hands) > 1:
-            stats["splits"] += 1
-            stats["split_hands"] += len(player.hands) - 1
-
-            if not args.summary_only:
-                print(f"  Player split hands: {len(player.hands)}")
-
-            # Check doubling after split
-            for i, hand_actions in enumerate(player.action_history):
-                if i > 0 and Action.DOUBLE in hand_actions:  # Split hand
-                    if not rules.allow_double_after_split:
-                        if not args.summary_only:
-                            print(
-                                "  VIOLATION: Double after split allowed but shouldn't be"
-                            )
-                        stats["player_option_violations"] += 1
-                    else:
-                        stats["doubles"] += 1
-                        if not args.summary_only:
-                            print("  Player doubled down on split hand")
-
-        # Get action counts if available
-        if hasattr(player.strategy, "get_action_counts"):
-            action_counts = player.strategy.get_action_counts()
-
-            # Record action stats (regular hands)
-            stats["hits"] += action_counts.get(Action.HIT, 0)
-            stats["stands"] += action_counts.get(Action.STAND, 0)
-            stats["doubles"] += action_counts.get(Action.DOUBLE, 0)
-
-            # Check for regular doubling down (first hand only)
-            if Action.DOUBLE in player.action_history[0] and not args.summary_only:
-                print("  Player doubled down")
-
-            # Check for surrender
-            if Action.SURRENDER in action_counts:
-                surrenders = action_counts[Action.SURRENDER]
-                stats["surrenders"] += surrenders
-
-                # Only verify surrender payout if surrender is actually allowed in the rules
-                if not rules.allow_surrender:
-                    # If surrender is not allowed but the action was recorded, warn about this inconsistency
-                    if not args.summary_only:
-                        print(
-                            "  WARNING: Surrender action recorded but surrender is not allowed in rules"
-                        )
-                else:
-                    # Verify surrender payout with detailed checking
-                    expected_refund = bet_amount / 2
-                    expected_loss = -bet_amount / 2
-
-                    # Check with a small epsilon for floating point precision
-                    if abs(game_profit - expected_loss) > 0.001:
-                        if not args.summary_only:
-                            print(
-                                f"  VIOLATION: Incorrect surrender refund. Expected loss: ${expected_loss:.2f}, Actual: ${game_profit:.2f}"
-                            )
-                            print(
-                                f"  Expected refund: ${expected_refund:.2f}, Player should lose exactly half the bet"
-                            )
-                            # Add additional diagnostic information for odd bets
-                            if bet_amount % 2 != 0:
-                                print(
-                                    f"  Note: This was an odd bet amount (${bet_amount:.2f}), which requires floating-point division"
-                                )
-                                print(
-                                    f"  Integer division would give ${bet_amount // 2:.0f} instead of ${bet_amount / 2:.2f}"
-                                )
-                        stats["payout_violations"] += 1
-                    else:
-                        if not args.summary_only:
-                            is_odd = bet_amount % 2 != 0
-                            odd_note = (
-                                " (odd bet amount correctly handled)" if is_odd else ""
-                            )
-                            print(
-                                f"  Correct surrender refund verified: Player lost ${abs(game_profit):.2f} (half of ${bet_amount:.2f}){odd_note}"
-                            )
-
-                # Test if we have multiple surrenders in one game (rare edge case)
-                if surrenders > 1 and not args.summary_only:
-                    print(
-                        f"  Multiple surrenders detected ({surrenders}) - this is usually an edge case that should be reviewed"
-                    )
-
-        # Check for insurance
-        if player.insurance > 0:
-            stats["insurance"] += 1
-            if not args.summary_only:
-                print(f"  Player took insurance: ${player.insurance}")
-
-        # Check for busts
-        for hand in player.hands:
-            if hand.value() > 21:
-                stats["player_busts"] += 1
-                if not args.summary_only:
-                    print(f"  Player busted with {hand.value()}")
-
-        # Analyze dealer's final hand
-        dealer_final_value = game.dealer.current_hand.value()
-        dealer_soft = game.dealer.current_hand.is_soft
-
-        # Record dealer stats
-        stats["dealer_final_values"].append(dealer_final_value)
-        if dealer_soft:
-            stats["dealer_soft_hands"] += 1
-
-        # Verify dealer follows the rules
-        if dealer_final_value < 17:
-            if not args.summary_only:
-                print(
-                    f"  VIOLATION: Dealer stopped at {dealer_final_value} (should hit until 17+)"
-                )
-            stats["dealer_violations"] += 1
-        elif dealer_final_value == 17 and dealer_soft and rules.dealer_hit_soft_17:
-            if not args.summary_only:
-                print("  VIOLATION: Dealer stopped at soft 17 but should hit")
-            stats["dealer_violations"] += 1
-
-        # Report dealer outcome
-        if dealer_final_value > 21:
-            stats["dealer_busts"] += 1
-            if not args.summary_only:
-                print(f"  Dealer busted with {dealer_final_value}")
-        elif not args.summary_only:
-            print(
-                f"  Dealer final hand: {dealer_final_value} {'(soft)' if dealer_soft else ''}"
+            result, surrendered, violations = play_verified_round(
+                session,
+                rules,
+                strategy,
+                bet,
+                force_surrender=args.force_surrender_test and test_round,
             )
+            player = result.players[0]
+            dealer = _hand(result.dealer_cards)
+            dealer_value = dealer.value()
+            dealer_values.append(dealer_value)
+            stats["dealer_busts"] += dealer_value > 21
+            stats["dealer_soft_hands"] += dealer.is_soft
+            stats["player_blackjacks"] += _hand(player.first_cards).is_blackjack
+            stats["player_busts"] += sum(
+                _hand(codes).value() > 21 for codes in player.hands
+            )
+            stats["splits"] += len(player.hands) > 1
+            stats["split_hands"] += len(player.hands) - 1
+            stats["doubles"] += sum(
+                actions.count("double") for actions in player.actions
+            )
+            stats["surrenders"] += surrendered
+            winners = ["dealer"] if surrendered else player.winners
+            stats["player_wins"] += winners.count("player")
+            stats["dealer_wins"] += winners.count("dealer")
+            stats["pushes"] += winners.count("draw")
+            stats["initial_bets"] += player.initial_bet
+            stats["total_bets"] += player.total_bet
+            stats["net_winnings"] += player.net
+            stats["max_bankroll"] = max(stats["max_bankroll"], player.money)
+            stats["min_bankroll"] = min(stats["min_bankroll"], player.money)
+            if surrendered:
+                stats["surrender_payout_violations"] += len(violations["payout"])
+            for category, messages in violations.items():
+                stats[f"{category}_violations"] += len(messages)
+                if not args.summary_only:
+                    for message in messages:
+                        print(f"  VIOLATION: {message}")
 
-        # Record game outcome
-        for winner in player.winner:
-            if winner == "dealer":
-                stats["dealer_wins"] += 1
-                if not args.summary_only:
-                    print("  Dealer won")
-            elif winner == "player":
-                stats["player_wins"] += 1
-                if not args.summary_only:
-                    print("  Player won")
-            elif winner == "draw":
-                stats["pushes"] += 1
-                if not args.summary_only:
-                    print("  Push (tie)")
-
-        # Use the same shoe for the next game
-        shoe = game.shoe
+            if not args.summary_only:
+                print(f"  Player outcomes: {', '.join(winners)}. Net ${player.net:.2f}")
+                print(
+                    f"  Dealer final hand: {dealer_value}{' (soft)' if dealer.is_soft else ''}"
+                )
+                if surrendered:
+                    print("  Player surrendered")
+                if args.verbose:
+                    print(f"  Player cards: {player.hands}. Actions: {player.actions}")
+                    print(f"  Dealer cards: {result.dealer_cards}")
+    finally:
+        session.close()
 
     # Calculate elapsed time
-    elapsed_time = time.time() - start_time
+    elapsed_time = time.perf_counter() - start_time
     total_games = args.num_games
 
     # Print comprehensive summary report
@@ -550,7 +430,7 @@ def main():
     print(f"  Split hands played: {stats['split_hands']}")
     print(f"  Double downs: {stats['doubles']}")
     print(f"  Surrenders: {stats['surrenders']}")
-    print(f"  Insurance taken: {stats['insurance']}")
+    print("  Insurance taken: 0")
     print(
         f"  Player busts: {stats['player_busts']} ({stats['player_busts']/total_games*100:.1f}%)"
     )
@@ -566,10 +446,12 @@ def main():
 
     # Financial results
     total_bets = stats["total_bets"]
+    initial_bets = stats["initial_bets"]
     net_winnings = stats["net_winnings"]
-    house_edge = -net_winnings / total_bets * 100 if total_bets > 0 else 0
+    house_edge = -net_winnings / initial_bets * 100 if initial_bets > 0 else 0
     print("\nFinancial Results:")
     print(f"  Total wagered: ${total_bets:.2f}")
+    print(f"  Opening wagers: ${initial_bets:.2f}")
     print(f"  Net player profit: ${net_winnings:.2f}")
     print(f"  House edge: {house_edge:.2f}%")
     print(
@@ -588,16 +470,12 @@ def main():
     print(f"  Payout violations: {stats['payout_violations']}")
 
     # Special verification report for surrender if tested
-    if args.allow_surrender and stats["surrenders"] > 0:
+    if stats["surrenders"] > 0:
         print("\nSurrender Verification:")
         print(f"  Total surrenders: {stats['surrenders']}")
         if args.test_odd_bets:
             print("  Odd-bet testing: Enabled (testing exact half-bet refunds)")
-        surrender_violations = sum(
-            1
-            for v in stats.values()
-            if "surrender" in str(v) and "violation" in str(v) and v > 0
-        )
+        surrender_violations = stats["surrender_payout_violations"]
         if surrender_violations == 0:
             print("  ✓ All surrender payouts were correctly calculated")
         else:
@@ -607,8 +485,7 @@ def main():
             )
 
     # Show dealer hand value distribution if requested
-    if args.detailed_stats and stats["dealer_final_values"]:
-        dealer_values = stats["dealer_final_values"]
+    if args.detailed_stats:
         print("\nDealer Final Hand Distribution:")
         print(f"  Average dealer hand: {sum(dealer_values)/len(dealer_values):.1f}")
         print(f"  Median dealer hand: {statistics.median(dealer_values):.1f}")
@@ -629,7 +506,7 @@ def main():
 
     # Overall verdict
     if rule_violation_count == 0:
-        print("\n✅ PASS: All rules were followed correctly!")
+        print("\n✅ PASS: No rule violations detected.")
     else:
         print(f"\n❌ FAIL: {rule_violation_count} rule violations detected.")
 
@@ -645,6 +522,8 @@ def main():
         except Exception as e:
             print(f"Error writing output file: {str(e)}")
 
+    return int(rule_violation_count > 0)
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
