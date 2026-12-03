@@ -1,5 +1,7 @@
-"""Fixed-shoe comparison of stateful Strategy calls across round engines."""
+"""Compare stateful Strategy calls across round engines on identical shoes."""
 
+import random
+from itertools import zip_longest
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -398,3 +400,157 @@ def test_strategy_callbacks_require_opt_in_and_core_support(monkeypatch):
     assert not resolve_engine(rules, StatefulStrategy()).use_core
     monkeypatch.delattr(cardsharp_core, "STRATEGY_CALLBACKS", raising=False)
     assert not resolve_engine(rules, SessionStrategy()).use_core
+
+
+class ShoeParityStrategy(SessionStrategy):
+    def __init__(self, seats):
+        super().__init__()
+        self.seats = seats
+        self.trace = []
+
+    def get_bet_amount(self, min_bet, max_bet, player_money):
+        round_index, seat = divmod(self.rounds, self.seats)
+        bet = min(min_bet + (self.rounds + len(self.trace)) % 11, max_bet, player_money)
+        self.rounds += 1
+        self.trace.append((round_index + 1, f"seat {seat + 1}", "bet", bet))
+        return bet
+
+    def record_decision(self, player, *context):
+        round_number = (self.rounds - 1) // self.seats + 1
+        self.trace.append((round_number, player.name, *context, self.calls[-1]))
+
+    def decide_insurance(self, player):
+        decision = super().decide_insurance(player)
+        self.record_decision(player)
+        return decision
+
+    def decide_action(self, player, dealer_up_card, game=None):
+        action = super().decide_action(player, dealer_up_card, game)
+        self.record_decision(player, self.play_context[-1])
+        return action
+
+
+def trace_python_rounds(monkeypatch, settlements):
+    play_round = BlackjackGame.play_round
+
+    def traced_round(game):
+        start = game.shoe.next_card_index
+        play_round(game)
+        settlements.append(
+            (
+                game.shoe.next_card_index - start,
+                tuple(
+                    (player.initial_bets, player.total_bets, player.money)
+                    for player in game.players
+                ),
+            )
+        )
+
+    monkeypatch.setattr(BlackjackGame, "play_round", traced_round)
+
+
+def trace_rust_session(session, settlements):
+    def record(step):
+        if step.phase == "round_over":
+            settlements.append(
+                (
+                    step.result.cards_consumed,
+                    tuple(
+                        (player.initial_bet, player.total_bet, player.money)
+                        for player in step.result.players
+                    ),
+                )
+            )
+        return step
+
+    return SimpleNamespace(
+        begin_round=lambda *args, **kwargs: record(
+            session.begin_round(*args, **kwargs)
+        ),
+        apply=lambda action: record(session.apply(action)),
+        close=session.close,
+    )
+
+
+@pytest.mark.skipif(
+    not getattr(cardsharp_core, "STRATEGY_CALLBACKS", False),
+    reason="cardsharp-core callback support unavailable",
+)
+# Seed 24 deals an ace resplit under the split-ace rules below.
+@pytest.mark.parametrize("seed", [*range(12), 24])
+@pytest.mark.parametrize(
+    "seats,bankroll,overrides",
+    [
+        pytest.param(3, 100, {"dealer_peek": True}, id="peek"),
+        pytest.param(3, 100, {"allow_obo": True}, id="no-peek-obo"),
+        pytest.param(2, 100, {"allow_obo": False}, id="no-peek-full-loss"),
+        pytest.param(2, 17, {"dealer_peek": True}, id="tight-bankroll"),
+        pytest.param(
+            2,
+            100,
+            {"dealer_peek": True, "allow_early_surrender": True},
+            id="early-surrender",
+        ),
+        pytest.param(
+            2,
+            100,
+            {"resplit_aces": True, "hit_split_aces": True, "five_card_charlie": True},
+            id="ace-resplits-and-charlie",
+        ),
+    ],
+)
+def test_simulate_custom_strategy_seeded_shoe(
+    monkeypatch, seed, seats, bankroll, overrides
+):
+    rules = Rules(
+        num_decks=8,
+        min_bet=11,
+        max_bet=21,
+        allow_double_after_split=True,
+        allow_resplitting=True,
+        **overrides,
+    )
+    codes = list(range(1, 14)) * (4 * rules.num_decks)
+    random.Random(seed).shuffle(codes)
+    shoe = legacy_shoe(rules, codes)
+    monkeypatch.setattr("cardsharp.common.shoe.Shoe", lambda **_: shoe)
+    legacy_settlements, rust_settlements = [], []
+    trace_python_rounds(monkeypatch, legacy_settlements)
+
+    def fixed_session(rules, **kwargs):
+        return trace_rust_session(
+            open_session(rules, cards=codes, **kwargs), rust_settlements
+        )
+
+    monkeypatch.setattr(callbacks, "open_session", fixed_session)
+    legacy_strategy = ShoeParityStrategy(seats)
+    rust_strategy = ShoeParityStrategy(seats)
+    options = dict(
+        seed=seed, n_players=seats, initial_bankroll=bankroll, needs_per_round=True
+    )
+    reference = simulate(rules, legacy_strategy, 20, engine="python", **options)
+    actual = simulate(rules, rust_strategy, 20, **options)
+    assert actual.engine == "fast"
+    for expected, observed in zip_longest(legacy_strategy.trace, rust_strategy.trace):
+        assert (
+            observed == expected
+        ), f"seed {seed}, round and seat {(expected or observed)[:2]}"
+    for round_number, (expected, observed) in enumerate(
+        zip(legacy_settlements, rust_settlements, strict=True), start=1
+    ):
+        expected_consumed, expected_seats = expected
+        observed_consumed, observed_seats = observed
+        assert (
+            observed_consumed == expected_consumed
+        ), f"seed {seed}, round {round_number}"
+        for seat, (expected_bets, observed_bets) in enumerate(
+            zip(expected_seats, observed_seats, strict=True), start=1
+        ):
+            assert (
+                observed_bets == expected_bets
+            ), f"seed {seed}, round {round_number}, seat {seat}"
+    for round_number, (expected, observed) in enumerate(
+        zip(reference.round_earnings, actual.round_earnings, strict=True), start=1
+    ):
+        assert observed == expected, f"seed {seed}, round {round_number}"
+    assert actual.stats.report() == pytest.approx(reference.stats.report())

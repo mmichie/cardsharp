@@ -68,4 +68,7 @@ jobs:
     - name: Build extension
       run: uv sync --extra dev --extra fast
     - name: Test extension (smoke, runner, parity suite)
-      run: uv run pytest tests/test_fastsim_core.py tests/test_fastsim_runner.py tests/test_fastsim_parity.py tests/test_fastsim_gpu.py -v
+      run: >
+        uv run pytest tests/test_fastsim_core.py tests/test_fastsim_runner.py
+        tests/test_fastsim_parity.py tests/test_fastsim_gpu.py
+        tests/blackjack/test_strategy_callback_parity.py -v
