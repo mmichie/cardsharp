@@ -20,6 +20,7 @@ exactly what per-round CRN reset destroys.
 import math
 import random
 from dataclasses import dataclass
+from itertools import combinations
 from statistics import NormalDist
 from typing import Dict, Optional, Tuple
 
@@ -111,30 +112,22 @@ def _compare_rules_fast(
     initial_bankroll: int,
     num_players: int,
 ) -> ComparisonResult:
-    """CRN comparison of exactly two variants on the Rust core.
+    """Run each rule set once per round and compare every pair."""
+    from cardsharp.fastsim import run_fast_rule_comparison
 
-    Same estimator design as the Python loop below (per-round common
-    decks, paired Welford on the per-round house-edge difference), at
-    core speed. Engines differ in RNG so the two paths agree
-    statistically, not bit-for-bit.
-    """
-    from cardsharp.fastsim import run_fast_paired
-
-    (label_a, rules_a), (label_b, rules_b) = rules_dict.items()
-    stats_a, stats_b, diff = run_fast_paired(
-        rules_a,
-        strategy_for[label_a],
-        rules_b,
-        strategy_for[label_b],
+    reports, diffs = run_fast_rule_comparison(
+        [(rules, strategy_for[label]) for label, rules in rules_dict.items()],
         num_rounds,
         seed,
         n_players=num_players,
         initial_bankroll=initial_bankroll,
     )
-    paired = PairedDiff(n=diff["n"], mean=diff["mean"], M2=diff["M2"])
     return ComparisonResult(
-        per_rule_stats={label_a: stats_a, label_b: stats_b},
-        paired_diffs={(label_a, label_b): paired},
+        per_rule_stats=dict(zip(rules_dict, reports, strict=True)),
+        paired_diffs={
+            pair: PairedDiff(*diff)
+            for pair, diff in zip(combinations(rules_dict, 2), diffs, strict=True)
+        },
         num_rounds=num_rounds,
         seed=seed,
     )
@@ -152,17 +145,14 @@ def compare_rules(
     """Compare N rule sets via Common Random Numbers.
 
     For each round k, every rule set is played against a shoe that was
-    shuffled from the same seed -- so all rule sets see the same upcard,
-    same hole card, same player initial cards, and the same hit-card
-    sequence up to the point where their player decisions diverge.
+    shuffled from the same seed. Rule sets with the same shoe settings
+    see the same initial deal and shuffles, and draw the same hit cards
+    until their decisions diverge.
 
-    By default BasicStrategy (the static CSV) is used for every rule
-    set. With use_solver_strategy=True, each rule set gets its own
-    optimal strategy from the solver, which is required for comparisons
-    that only differ in player-decision incentives (e.g. DAS vs no-DAS
-    -- the static CSV doesn't branch on DAS, so it would report a zero
-    diff). Counting strategies need continuous shoe state, which CRN's
-    per-round reset destroys, so they're not supported here either way.
+    By default each rule set uses BasicStrategy with its rule-specific
+    chart adjustments. With use_solver_strategy=True, each rule set
+    instead gets a strategy from the solver. Counting needs continuous
+    shoe state, which the fresh-shoe comparison does not preserve.
 
     With num_players > 1 the table seats num_players players each round,
     all using the same strategy; per-round X is the bet-weighted mean
@@ -184,18 +174,6 @@ def compare_rules(
     if seed is None:
         seed = random.SystemRandom().randint(0, 2**63 - 1)
 
-    rng = random.Random(seed)
-    round_seeds = [rng.randint(0, 2**63 - 1) for _ in range(num_rounds)]
-
-    per_rule_stats = {label: SimulationStats() for label in rules_dict}
-    labels = list(rules_dict.keys())
-    pairs = [
-        (labels[i], labels[j])
-        for i in range(len(labels))
-        for j in range(i + 1, len(labels))
-    ]
-    paired_diffs = {pair: PairedDiff() for pair in pairs}
-
     if use_solver_strategy:
         from cardsharp.blackjack.solver import solve
         from cardsharp.blackjack.strategy import SolverStrategy
@@ -211,9 +189,7 @@ def compare_rules(
         shared_strategy = BasicStrategy()
         strategy_for = {label: shared_strategy for label in rules_dict}
 
-    # Fast path: exactly two variants on the Rust core, when every
-    # variant's configuration is one the core reproduces exactly.
-    if engine in ("auto", "fast") and len(rules_dict) == 2:
+    if engine in ("auto", "fast") and len(rules_dict) >= 2:
         from cardsharp.fastsim import resolve_engine
 
         try:
@@ -239,6 +215,11 @@ def compare_rules(
                 "by the fast core"
             )
         print("Engine: Python reference (CRN)")
+
+    rng = random.Random(seed)
+    round_seeds = [rng.randint(0, 2**63 - 1) for _ in range(num_rounds)]
+    per_rule_stats = {label: SimulationStats() for label in rules_dict}
+    paired_diffs = {pair: PairedDiff() for pair in combinations(rules_dict, 2)}
 
     io = DummyIOInterface()
 

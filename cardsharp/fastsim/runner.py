@@ -437,6 +437,48 @@ def run_fast_paired(
     )
 
 
+def run_fast_rule_comparison(
+    variants,
+    num_rounds: int,
+    seed: int,
+    n_players: int = 1,
+    initial_bankroll: float = 10_000_000,
+    threads: int = 0,
+    conditional_settlement: bool = False,
+):
+    """Compare ordered (rules, strategy) variants on shared round seeds.
+
+    Returns per-variant stats and pair moments in combinations order.
+    """
+    encoded = []
+    for rules, strategy in variants:
+        if type(strategy) in (CountingStrategy, MartingaleStrategy):
+            raise ValueError("CRN comparison requires a stateless strategy")
+        if not strategy_is_encodable(strategy):
+            raise ValueError(
+                f"strategy {type(strategy).__name__} is not table-encodable"
+            )
+        encoded.append(
+            (
+                make_core_rules(rules),
+                encode_strategy_table(strategy, rules),
+                encode_composition_table(strategy),
+            )
+        )
+    report = cardsharp_core.simulate_rule_comparison(
+        encoded,
+        num_rounds,
+        seed=seed % (2**64),
+        n_players=n_players,
+        initial_bankroll=initial_bankroll,
+        threads=threads,
+        conditional_settlement=conditional_settlement,
+    )
+    return [SimulationStats.from_dict(stats) for stats in report["reports"]], report[
+        "pairs"
+    ]
+
+
 def _run_python_batch(
     rules,
     strategy,

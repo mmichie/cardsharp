@@ -1,9 +1,13 @@
 """Tests for CRN-based rule comparison."""
 
+from itertools import combinations
+
 import pytest
 
 from cardsharp.blackjack.comparison import compare_rules, PairedDiff
 from cardsharp.blackjack.rules import Rules
+from cardsharp.blackjack.strategy import BasicStrategy
+from cardsharp.fastsim import CORE_AVAILABLE, run_fast_paired, run_fast_rule_comparison
 
 
 def _base_rules(**overrides):
@@ -55,6 +59,48 @@ def test_crn_identical_rules_yields_zero_diff():
     assert diff.n == 300
     assert diff.mean == 0.0
     assert diff.M2 == 0.0
+
+
+@pytest.mark.skipif(not CORE_AVAILABLE, reason="cardsharp-core extension not built")
+def test_multi_rule_comparison_matches_each_standalone_pair(capsys):
+    rules = {
+        "H17": _base_rules(),
+        "S17": _base_rules(dealer_hit_soft_17=False),
+        "6:5": _base_rules(blackjack_payout=1.2),
+        "H17 again": _base_rules(),
+    }
+    options = dict(num_rounds=1_000, seed=42, initial_bankroll=500)
+    result = compare_rules(rules, engine="fast", num_players=2, **options)
+    assert "Engine: Rust fast core" in capsys.readouterr().out
+    assert list(result.per_rule_stats) == list(rules)
+    assert list(result.paired_diffs) == list(combinations(rules, 2))
+
+    for (a, b), diff in result.paired_diffs.items():
+        stats_a, stats_b, expected = run_fast_paired(
+            rules[a], BasicStrategy(), rules[b], BasicStrategy(), n_players=2, **options
+        )
+        assert result.per_rule_stats[a].report() == stats_a.report()
+        assert result.per_rule_stats[b].report() == stats_b.report()
+        assert diff == PairedDiff(**expected)
+    assert result.paired_diffs[("H17", "H17 again")] == PairedDiff(n=1_000)
+
+
+@pytest.mark.skipif(not CORE_AVAILABLE, reason="cardsharp-core extension not built")
+def test_multi_rule_comparison_is_thread_count_invariant_across_shards():
+    variants = [
+        (_base_rules(num_decks=1), BasicStrategy()),
+        (_base_rules(num_decks=1, dealer_hit_soft_17=False), BasicStrategy()),
+        (_base_rules(num_decks=1, allow_double_after_split=True), BasicStrategy()),
+    ]
+    # The second shard must contribute to each rule report and every pair.
+    options = dict(num_rounds=250_001, seed=51)
+    serial, serial_pairs = run_fast_rule_comparison(variants, threads=1, **options)
+    parallel, parallel_pairs = run_fast_rule_comparison(variants, threads=2, **options)
+    assert [stats.report() for stats in serial] == [
+        stats.report() for stats in parallel
+    ]
+    assert serial_pairs == parallel_pairs
+    assert [n for n, _, _ in serial_pairs] == [250_001] * 3
 
 
 def test_crn_reproducibility():

@@ -736,22 +736,17 @@ pub fn make_record(result: RoundResult, cards_consumed: u32) -> RoundRecord {
     }
 }
 
-/// Paired-difference accumulator across two rule variants played on
-/// common random numbers, mirroring `cardsharp.blackjack.comparison`.
-/// Nothing but `simulate_paired` uses it, so it follows that entry point
-/// behind the `python` feature.
+/// Paired moments for the difference between two rule sets.
 #[cfg(feature = "python")]
 #[derive(Default, Clone)]
-struct PairedStats {
-    a: SimStats,
-    b: SimStats,
+struct PairedDiff {
     diff_n: u64,
     diff_mean: f64,
     diff_m2: f64,
 }
 
 #[cfg(feature = "python")]
-impl PairedStats {
+impl PairedDiff {
     fn record_diff(&mut self, diff: f64) {
         self.diff_n += 1;
         let delta = diff - self.diff_mean;
@@ -760,9 +755,7 @@ impl PairedStats {
     }
 
     /// Chan merge in shard order, keeping results thread-count invariant.
-    fn merge(&mut self, other: &PairedStats) {
-        self.a.merge(&other.a);
-        self.b.merge(&other.b);
+    fn merge(&mut self, other: &Self) {
         let n_a = self.diff_n;
         let n_b = other.diff_n;
         if n_b == 0 {
@@ -784,28 +777,49 @@ impl PairedStats {
 }
 
 #[cfg(feature = "python")]
-#[allow(clippy::too_many_arguments)]
-fn run_paired_shard(
-    rules_a: &Rules,
-    table_a: &StrategyTable,
-    rules_b: &Rules,
-    table_b: &StrategyTable,
+struct ComparisonStats {
+    reports: Vec<SimStats>,
+    pairs: Vec<PairedDiff>,
+}
+
+#[cfg(feature = "python")]
+impl ComparisonStats {
+    fn new(n: usize, pair_count: usize) -> Self {
+        Self {
+            reports: vec![SimStats::new(); n],
+            pairs: vec![PairedDiff::default(); pair_count],
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (total, shard) in self.reports.iter_mut().zip(&other.reports) {
+            total.merge(shard);
+        }
+        for (total, shard) in self.pairs.iter_mut().zip(&other.pairs) {
+            total.merge(shard);
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+fn run_comparison_shard(
+    variants: &[(Rules, StrategyTable)],
+    pairs: &[(usize, usize)],
     batch: &BatchCfg,
     rounds: u64,
     shard_seed: u64,
-) -> Result<PairedStats, crate::shoe::OutOfCards> {
-    let mut stats = PairedStats::default();
+) -> Result<ComparisonStats, crate::shoe::OutOfCards> {
+    let mut stats = ComparisonStats::new(variants.len(), pairs.len());
     let mut seed_state = shard_seed;
+    let mut round_he = vec![0.0; variants.len()];
 
     for _ in 0..rounds {
-        // One seed per round: both variants shuffle identical decks, so
-        // they see the same deal and the same hit cards until their rules
-        // make play diverge -- the CRN guarantee from comparison.py.
+        // Every variant starts from the same seed. With the same shoe
+        // settings this produces the same start-of-round deck ordering.
         let round_seed = splitmix64(&mut seed_state);
-        let mut round_he = [0.0f64; 2];
-        for (slot, (rules, table)) in [(rules_a, table_a), (rules_b, table_b)]
-            .into_iter()
-            .enumerate()
+        for ((rules, table), (report, he)) in variants
+            .iter()
+            .zip(stats.reports.iter_mut().zip(&mut round_he))
         {
             let rng = Xoshiro256PlusPlus::seed_from_u64(round_seed);
             let mut shoe = Shoe::new(
@@ -822,30 +836,75 @@ fn run_paired_shard(
                 .unwrap_or_else(|| result.players.iter().map(|p| p.net()).sum());
             let initial: f64 = result.players.iter().map(|p| p.initial_bets).sum();
             let total: f64 = result.players.iter().map(|p| p.total_bets).sum();
-            let side = if slot == 0 {
-                &mut stats.a
-            } else {
-                &mut stats.b
-            };
             let winners: Vec<_> = result.players.iter().map(|p| p.winners.clone()).collect();
-            side.count_round(&winners);
+            report.count_round(&winners);
             if initial > 0.0 {
-                side.record_round(net, initial, total);
+                report.record_round(net, initial, total);
             }
-            round_he[slot] = if initial > 0.0 { -net / initial } else { 0.0 };
+            *he = if initial > 0.0 { -net / initial } else { 0.0 };
         }
-        stats.record_diff(round_he[0] - round_he[1]);
+        for (diff, &(a, b)) in stats.pairs.iter_mut().zip(pairs) {
+            diff.record_diff(round_he[a] - round_he[b]);
+        }
     }
     Ok(stats)
 }
 
-/// Compare two rule variants with Common Random Numbers at core speed:
-/// every round, both variants play against identically shuffled decks,
-/// so the variance of (HE_A - HE_B) reflects only rule divergence, not
-/// shuffle noise. Mirrors `cardsharp.blackjack.comparison.compare_rules`
-/// (per-round fresh shoes; counting is unsupported because per-round
-/// resets destroy the count). Returns per-variant report dicts plus the
-/// paired-difference Welford state, all thread-count invariant.
+#[cfg(feature = "python")]
+fn run_comparison(
+    py: Python<'_>,
+    variants: &[(Rules, StrategyTable)],
+    batch: &BatchCfg,
+    n_rounds: u64,
+    seed: u64,
+    threads: usize,
+) -> PyResult<ComparisonStats> {
+    if batch.n_players < 1 {
+        return Err(PyValueError::new_err("n_players must be at least 1"));
+    }
+    if variants.len() < 2 {
+        return Err(PyValueError::new_err(
+            "comparison requires at least two rule sets",
+        ));
+    }
+    let rules: Vec<_> = variants.iter().map(|(rules, _)| rules).collect();
+    validate_conditional_settlement(batch.round.conditional_settlement, &rules)?;
+    let pairs: Vec<_> = (0..variants.len())
+        .flat_map(|a| (a + 1..variants.len()).map(move |b| (a, b)))
+        .collect();
+    let shards = shard_layout(n_rounds, seed);
+
+    py.detach(|| -> Result<ComparisonStats, crate::shoe::OutOfCards> {
+        let run_all = || -> Result<Vec<ComparisonStats>, crate::shoe::OutOfCards> {
+            shards
+                .par_iter()
+                .map(|&(rounds, shard_seed)| {
+                    run_comparison_shard(variants, &pairs, batch, rounds, shard_seed)
+                })
+                .collect()
+        };
+        let shard_stats = if threads == 0 {
+            run_all()?
+        } else {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("failed to build thread pool")
+                .install(run_all)?
+        };
+        let mut total = ComparisonStats::new(variants.len(), pairs.len());
+        for shard in &shard_stats {
+            total.merge(shard);
+        }
+        Ok(total)
+    })
+    .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// Compare two rule variants using fresh shoes with the same seed per round.
+/// Matching shoe settings give both variants the same initial deck order.
+/// Returns per-variant reports and paired-difference moments, all invariant
+/// to the thread count.
 #[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (rules_a, table_a, rules_b, table_b, n_rounds, seed, n_players = 1, initial_bankroll = 10_000_000.0, threads = 0, conditional_settlement = false, composition_table_a = None, composition_table_b = None))]
@@ -865,77 +924,82 @@ pub fn simulate_paired<'py>(
     composition_table_a: Option<&[u8]>,
     composition_table_b: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    if n_players < 1 {
-        return Err(PyValueError::new_err("n_players must be at least 1"));
-    }
-    validate_conditional_settlement(conditional_settlement, &[&rules_a, &rules_b])?;
-    let rules_a: Rules = rules_a.clone();
-    let rules_b: Rules = rules_b.clone();
-    let table_a = parse_table(table_a, composition_table_a)?;
-    let table_b = parse_table(table_b, composition_table_b)?;
-    let batch = BatchCfg {
+    let variants = [
+        (rules_a.clone(), parse_table(table_a, composition_table_a)?),
+        (rules_b.clone(), parse_table(table_b, composition_table_b)?),
+    ];
+    let batch = comparison_batch(n_players, initial_bankroll, conditional_settlement);
+    let stats = run_comparison(py, &variants, &batch, n_rounds, seed, threads)?;
+    let diff = &stats.pairs[0];
+
+    let out = PyDict::new(py);
+    out.set_item("a", stats.reports[0].to_dict(py)?)?;
+    out.set_item("b", stats.reports[1].to_dict(py)?)?;
+    out.set_item("diff_n", diff.diff_n)?;
+    out.set_item("diff_mean", diff.diff_mean)?;
+    out.set_item("diff_M2", diff.diff_m2)?;
+    Ok(out)
+}
+
+#[cfg(feature = "python")]
+fn comparison_batch(
+    n_players: usize,
+    initial_bankroll: f64,
+    conditional_settlement: bool,
+) -> BatchCfg {
+    BatchCfg {
         round: RoundConfig {
             initial_bankroll,
             conditional_settlement,
         },
         n_players,
         always_insure: false,
-    };
+    }
+}
 
-    let mut seed_state = seed;
-    let n_shards = n_rounds.div_ceil(SHARD_ROUNDS).max(1);
-    let shards: Vec<(u64, u64)> = (0..n_shards)
-        .map(|i| {
-            let rounds = if i == n_shards - 1 {
-                n_rounds - i * SHARD_ROUNDS
-            } else {
-                SHARD_ROUNDS
-            };
-            (rounds, splitmix64(&mut seed_state))
+#[cfg(feature = "python")]
+type PyComparisonVariant = (Py<Rules>, Vec<u8>, Option<Vec<u8>>);
+
+/// Compare ordered (rules, strategy table, optional composition table) variants.
+/// Pair moments are returned in order (0,1), (0,2), ..., (1,2), and so on.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (variants, n_rounds, seed, n_players = 1, initial_bankroll = 10_000_000.0, threads = 0, conditional_settlement = false))]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_rule_comparison<'py>(
+    py: Python<'py>,
+    variants: Vec<PyComparisonVariant>,
+    n_rounds: u64,
+    seed: u64,
+    n_players: usize,
+    initial_bankroll: f64,
+    threads: usize,
+    conditional_settlement: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let variants = variants
+        .into_iter()
+        .map(|(rules, table, composition)| {
+            Ok((
+                rules.borrow(py).clone(),
+                parse_table(&table, composition.as_deref())?,
+            ))
         })
+        .collect::<PyResult<Vec<_>>>()?;
+    let batch = comparison_batch(n_players, initial_bankroll, conditional_settlement);
+    let stats = run_comparison(py, &variants, &batch, n_rounds, seed, threads)?;
+    let reports = stats
+        .reports
+        .iter()
+        .map(|report| report.to_dict(py))
+        .collect::<PyResult<Vec<_>>>()?;
+    let pairs: Vec<_> = stats
+        .pairs
+        .iter()
+        .map(|diff| (diff.diff_n, diff.diff_mean, diff.diff_m2))
         .collect();
-
-    let stats = py
-        .detach(|| -> Result<PairedStats, crate::shoe::OutOfCards> {
-            let run_all = || -> Result<Vec<PairedStats>, crate::shoe::OutOfCards> {
-                shards
-                    .par_iter()
-                    .map(|(rounds, shard_seed)| {
-                        run_paired_shard(
-                            &rules_a,
-                            &table_a,
-                            &rules_b,
-                            &table_b,
-                            &batch,
-                            *rounds,
-                            *shard_seed,
-                        )
-                    })
-                    .collect()
-            };
-            let shard_stats = if threads == 0 {
-                run_all()?
-            } else {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()
-                    .expect("failed to build thread pool")
-                    .install(run_all)?
-            };
-            let mut total = PairedStats::default();
-            for s in &shard_stats {
-                total.merge(s);
-            }
-            Ok(total)
-        })
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
     let out = PyDict::new(py);
-    out.set_item("a", stats.a.to_dict(py)?)?;
-    out.set_item("b", stats.b.to_dict(py)?)?;
-    out.set_item("diff_n", stats.diff_n)?;
-    out.set_item("diff_mean", stats.diff_mean)?;
-    out.set_item("diff_M2", stats.diff_m2)?;
+    out.set_item("reports", reports)?;
+    out.set_item("pairs", pairs)?;
     Ok(out)
 }
 

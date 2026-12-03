@@ -27,6 +27,7 @@ from cardsharp.fastsim.runner import (
     run_fast_cv,
     run_fast_paired,
     run_fast_per_deal,
+    run_fast_rule_comparison,
     simulate,
     strategy_is_encodable,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "run_fast_cv",
     "run_fast_paired",
     "run_fast_per_deal",
+    "run_fast_rule_comparison",
     "simulate",
     "strategy_is_encodable",
 ]

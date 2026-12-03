@@ -139,6 +139,15 @@ def simulate_paired(
     composition_table_a: bytes | None = None,
     composition_table_b: bytes | None = None,
 ) -> dict: ...
+def simulate_rule_comparison(
+    variants: list[tuple[Rules, bytes, bytes | None]],
+    n_rounds: int,
+    seed: int,
+    n_players: int = 1,
+    initial_bankroll: float = 10_000_000.0,
+    threads: int = 0,
+    conditional_settlement: bool = False,
+) -> dict: ...
 def play_card_stream(
     rules: Rules,
     table: bytes,
