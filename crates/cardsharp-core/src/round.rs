@@ -52,6 +52,12 @@ pub trait Decider {
     /// Whether `seat` takes insurance against a dealer ace.
     fn wants_insurance(&mut self, seat: usize, players: &[PlayerRound], dealer_up: Rank) -> bool;
 
+    /// Legacy strategy callbacks receive the insurance offer even when they
+    /// cannot buy it. The engine still checks affordability before charging.
+    fn ask_unaffordable_insurance(&self) -> bool {
+        false
+    }
+
     /// Choose an action for `players[seat].hands[hand_index]`.
     fn decide(
         &mut self,
@@ -498,9 +504,11 @@ fn offer_insurance<D: Decider>(
     if dealer_up == Rank::Ace && rules.allow_insurance {
         for seat in 0..players.len() {
             let insurance_bet = players[seat].bets[0] / 2.0;
-            if players[seat].can_afford(insurance_bet)
-                && decider.wants_insurance(seat, players, dealer_up)
-            {
+            let affordable = players[seat].can_afford(insurance_bet);
+            if !affordable && !decider.ask_unaffordable_insurance() {
+                continue;
+            }
+            if decider.wants_insurance(seat, players, dealer_up) && affordable {
                 players[seat].buy_insurance(insurance_bet);
             }
         }

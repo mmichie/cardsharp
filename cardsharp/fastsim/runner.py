@@ -3,13 +3,13 @@
 `simulate` is the library entry point; `resolve_engine` is the policy that
 decides (and explains) which engine a given configuration runs on. The
 fast core accelerates exactly the configurations the parity suite proves
-equivalent: classic variant, perfect-shuffle shoe, table-encodable
-strategies. Everything else falls back to the pure-Python reference
-engine, transparently under "auto" and loudly under "fast".
+equivalent: classic rules with table-encodable strategies or strategies
+that opt into the Rust session callback contract. Other configurations
+fall back to the pure-Python reference engine under "auto".
 
-Orchestration, statistics, confidence intervals, control variates, and
-plotting all stay in Python: the core returns one aggregate report per
-batch, shaped exactly like ``SimulationStats.report()``.
+Orchestration, confidence intervals, control variates, and plotting stay
+in Python. The core returns aggregate reports for compiled batches and
+round records for callback-driven simulations.
 """
 
 import random
@@ -24,6 +24,7 @@ from cardsharp.blackjack.strategy import (
     MartingaleStrategy,
     SolverStrategy,
 )
+from cardsharp.fastsim.callbacks import run_callback_batch
 from cardsharp.fastsim.encoding import (
     CORE_AVAILABLE,
     cardsharp_core,
@@ -45,6 +46,7 @@ class EngineChoice:
     # CPU core for every configuration it accepts). Only set when the user
     # explicitly requested engine="gpu"; "auto" prefers the CPU core.
     use_gpu: bool = False
+    use_callbacks: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,8 @@ def resolve_engine(
     needs_cv: bool = False,
     shuffle_type: str = "perfect",
     n_players: int = 1,
+    *,
+    allow_strategy_callbacks: bool = True,
 ) -> EngineChoice:
     """Decide which engine runs this configuration.
 
@@ -110,6 +114,9 @@ def resolve_engine(
     back. "gpu" routes batches through the core's wgpu backend, which is
     bit-identical to the CPU core for every configuration it accepts;
     "auto" never picks the GPU on its own.
+
+    Set ``allow_strategy_callbacks=False`` when the caller requires a
+    compiled batch, such as a paired rule comparison.
     """
     if requested == "python":
         return EngineChoice(
@@ -121,7 +128,16 @@ def resolve_engine(
     blockers = []
     if not CORE_AVAILABLE:
         blockers.append("cardsharp-core extension not installed (uv sync --extra fast)")
-    if not strategy_is_encodable(strategy):
+    encodable = strategy_is_encodable(strategy)
+    use_callbacks = (
+        not encodable
+        and allow_strategy_callbacks
+        and requested != "gpu"
+        and not needs_cv
+        and getattr(strategy, "supports_session_callbacks", False) is True
+        and getattr(cardsharp_core, "STRATEGY_CALLBACKS", False)
+    )
+    if not encodable and not use_callbacks:
         blockers.append(f"strategy {type(strategy).__name__} is not table-encodable")
     if getattr(rules, "variant_name", "classic") != "classic":
         blockers.append(f"variant '{rules.variant_name}' not supported yet")
@@ -153,6 +169,10 @@ def resolve_engine(
         )
 
     if not blockers:
+        if use_callbacks:
+            return EngineChoice(
+                True, "Python strategy on Rust sessions", use_callbacks=True
+            )
         return EngineChoice(True, "all features supported by the fast core")
 
     reason = "; ".join(blockers)
@@ -534,7 +554,12 @@ def simulate(
     shuffle_count=None,
     threads: int = 0,
 ) -> SimulationRun:
-    """Simulate blackjack, optionally returning each round's realized earnings."""
+    """Simulate blackjack, optionally returning each round's realized earnings.
+
+    Custom strategies that opt into the session callback contract run
+    serially on Rust for classic rules. Each seat starts each round with
+    ``initial_bankroll``, while the shoe and strategy persist.
+    """
     if seed is None:
         seed = random.SystemRandom().randint(0, 2**63 - 1)
 
@@ -550,7 +575,20 @@ def simulate(
 
     start = time.perf_counter()
     round_earnings = [] if needs_per_round else None
-    if choice.use_core:
+    if choice.use_callbacks:
+        stats = run_callback_batch(
+            rules,
+            strategy,
+            num_rounds,
+            seed,
+            n_players,
+            initial_bankroll,
+            shuffle_type,
+            shuffle_count,
+            round_earnings,
+        )
+        engine_used = "fast"
+    elif choice.use_core:
         stats = run_fast_batch(
             rules,
             strategy,

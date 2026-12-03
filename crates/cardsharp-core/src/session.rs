@@ -155,8 +155,9 @@ impl Session {
     /// (no shuffling, for tests and replays); otherwise a real shoe is
     /// built from the rules (num_decks, penetration, burn_cards, CSM)
     /// and the shuffle options, seeded deterministically.
+    #[allow(clippy::too_many_arguments)]
     #[new]
-    #[pyo3(signature = (rules, n_players = 1, bankroll = 1000.0, seed = 0, cards = None, shuffle_type = "perfect", shuffle_count = None))]
+    #[pyo3(signature = (rules, n_players = 1, bankroll = 1000.0, seed = 0, cards = None, shuffle_type = "perfect", shuffle_count = None, *, strategy_callbacks = false))]
     fn new(
         rules: PyRef<'_, Rules>,
         n_players: usize,
@@ -165,6 +166,7 @@ impl Session {
         cards: Option<Vec<u8>>,
         shuffle_type: &str,
         shuffle_count: Option<u32>,
+        strategy_callbacks: bool,
     ) -> PyResult<Self> {
         if n_players < 1 {
             return Err(PyValueError::new_err("n_players must be at least 1"));
@@ -184,8 +186,14 @@ impl Session {
             None => Source::shoe(&rules, shuffle_type, shuffle_count, seed)
                 .map_err(PyValueError::new_err)?,
         };
+        let machine = RoundMachine::new(rules, source, vec![bankroll; n_players]);
+        let machine = if strategy_callbacks {
+            machine.with_strategy_callbacks()
+        } else {
+            machine
+        };
         Ok(Session {
-            machine: RoundMachine::new(rules, source, vec![bankroll; n_players]),
+            machine,
             closed: false,
         })
     }

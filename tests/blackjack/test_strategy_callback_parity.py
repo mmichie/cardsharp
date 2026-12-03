@@ -14,7 +14,9 @@ from cardsharp.blackjack.strategy import Strategy
 from cardsharp.common.card import Card, Rank, Suit
 from cardsharp.common.io_interface import DummyIOInterface
 from cardsharp.common.shoe import Shoe
-from cardsharp.fastsim import CORE_AVAILABLE, open_session
+from cardsharp.fastsim import CORE_AVAILABLE, open_session, resolve_engine, simulate
+from cardsharp.fastsim import callbacks
+from cardsharp.fastsim.encoding import cardsharp_core
 
 pytestmark = pytest.mark.skipif(not CORE_AVAILABLE, reason="cardsharp-core unavailable")
 
@@ -102,6 +104,15 @@ def legacy_shoe(rules, codes):
     return shoe
 
 
+def standard_stream():
+    codes = [8, 6, 8, 10, 3, 10, 10, 5]  # Split, double, stand.
+    codes += [10, 1, 9, 13]  # Buy insurance against a dealer blackjack.
+    codes += [10, 10, 6, 7]  # Surrender an odd wager.
+    codes += [4, 9, 6, 8, 5, 6]  # Hit twice and stand.
+    codes += [10, 1, 8, 7]  # Decline insurance and push against soft 18.
+    return codes
+
+
 def python_round(rules, shoe, strategy, bankroll):
     io = DummyIOInterface()
     game = BlackjackGame(rules, io, shoe)
@@ -182,11 +193,7 @@ def test_stateful_strategy_matches_on_fixed_shoe(carry_bankroll):
         allow_split=True,
         allow_double_after_split=True,
     )
-    codes = [8, 6, 8, 10, 3, 10, 10, 5]  # Split, double, stand.
-    codes += [10, 1, 9, 13]  # Buy insurance against a dealer blackjack.
-    codes += [10, 10, 6, 7]  # Surrender an odd wager.
-    codes += [4, 9, 6, 8, 5, 6]  # Hit twice and stand.
-    codes += [10, 1, 8, 7]  # Decline insurance and push against soft 18.
+    codes = standard_stream()
     shoe = legacy_shoe(rules, codes)
     legacy_strategy = StatefulStrategy()
     rust_strategy = StatefulStrategy()
@@ -261,3 +268,133 @@ def test_unaffordable_insurance_skips_rust_prompt_but_calls_legacy_strategy():
     assert actual.net == -11
     assert [call[0] for call in legacy_strategy.calls] == ["bet", "insurance"]
     assert rust_strategy.calls == legacy_strategy.calls[:1]
+
+
+class SessionStrategy(StatefulStrategy):
+    supports_session_callbacks = True
+
+    def __init__(self):
+        super().__init__()
+        self.play_context = []
+        self.dealer_views = []
+
+    def decide_action(self, player, dealer_up_card, game=None):
+        self.dealer_views.append(ranks(game.dealer.current_hand))
+        self.play_context.append(
+            (
+                player.name,
+                tuple(map(tuple, player.action_history)),
+                tuple(player.hand_done),
+                player.insurance,
+            )
+        )
+        return super().decide_action(player, dealer_up_card, game)
+
+
+class InsuranceAwareStrategy(SessionStrategy):
+    def __init__(self):
+        super().__init__()
+        self.insurance_offers = 0
+
+    def decide_insurance(self, player):
+        self.insurance_offers += 1
+        return True  # The engine must reject the unaffordable charge.
+
+    def get_bet_amount(self, min_bet, max_bet, player_money):
+        bet = min_bet + self.insurance_offers
+        self.calls.append(("bet", min_bet, max_bet, player_money, bet))
+        return bet
+
+
+@pytest.mark.skipif(
+    not getattr(cardsharp_core, "STRATEGY_CALLBACKS", False),
+    reason="cardsharp-core callback support unavailable",
+)
+@pytest.mark.parametrize(
+    "codes,rules_kwargs,bankroll,seats,strategy_type,expected",
+    [
+        pytest.param(
+            standard_stream(),
+            {},
+            100,
+            1,
+            SessionStrategy,
+            [-11, 0, -10.5, 21, 0],
+            id="stateful",
+        ),
+        pytest.param(
+            [8, 10, 8, 1, 10, 10, 6, 1],
+            {"allow_early_surrender": True},
+            100,
+            1,
+            SessionStrategy,
+            [-11, -8],
+            id="early-surrender",
+        ),
+        pytest.param(
+            [10, 1, 9, 13, 10, 9, 8, 8],
+            {},
+            15,
+            1,
+            InsuranceAwareStrategy,
+            [-11, 12],
+            id="unaffordable-insurance",
+        ),
+        pytest.param(
+            [8, 10, 6, 8, 9, 10, 3, 10, 10, 5],
+            {},
+            100,
+            2,
+            SessionStrategy,
+            [-27],
+            id="two-seats",
+        ),
+    ],
+)
+def test_simulate_custom_strategy_parity(
+    monkeypatch, codes, rules_kwargs, bankroll, seats, strategy_type, expected
+):
+    rules = Rules(
+        min_bet=11,
+        max_bet=21,
+        dealer_peek=True,
+        allow_insurance=True,
+        allow_surrender=True,
+        allow_split=True,
+        allow_double_after_split=True,
+        **rules_kwargs,
+    )
+    shoe = legacy_shoe(rules, codes)
+    monkeypatch.setattr("cardsharp.common.shoe.Shoe", lambda **_: shoe)
+
+    def fixed_session(rules, **kwargs):
+        assert kwargs["strategy_callbacks"]
+        return open_session(rules, cards=codes, **kwargs)
+
+    monkeypatch.setattr(callbacks, "open_session", fixed_session)
+    legacy_strategy, rust_strategy = strategy_type(), strategy_type()
+    options = dict(
+        seed=7, n_players=seats, initial_bankroll=bankroll, needs_per_round=True
+    )
+    reference = simulate(
+        rules, legacy_strategy, len(expected), engine="python", **options
+    )
+    actual = simulate(rules, rust_strategy, len(expected), **options)
+
+    assert reference.engine == "python"
+    assert actual.engine == "fast"
+    assert actual.round_earnings == reference.round_earnings == expected
+    assert actual.stats.report() == pytest.approx(reference.stats.report())
+    assert rust_strategy.calls == legacy_strategy.calls
+    assert rust_strategy.play_context == legacy_strategy.play_context
+    assert rust_strategy.dealer_views == [
+        (cards[0],) for cards in legacy_strategy.dealer_views
+    ]
+    assert shoe.next_card_index == len(codes)
+
+
+def test_strategy_callbacks_require_opt_in_and_core_support(monkeypatch):
+    rules = Rules()
+    assert not resolve_engine(rules, StatefulStrategy()).use_core
+    monkeypatch.delattr(cardsharp_core, "STRATEGY_CALLBACKS", raising=False)
+    assert not resolve_engine(rules, SessionStrategy()).use_core

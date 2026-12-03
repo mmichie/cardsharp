@@ -79,6 +79,7 @@ fn cardsharp_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<session::SessionStep>()?;
     m.add_class::<machine::SeatSnapshot>()?;
     m.add("STRATEGY_TABLE_BYTES", strategy::TABLE_BYTES)?;
+    m.add("STRATEGY_CALLBACKS", true)?;
     // GPU engine surface: present only when the crate was built with the
     // `gpu` feature; availability is still a runtime question (gpu_probe).
     m.add("GPU_SUPPORT", cfg!(feature = "gpu"))?;

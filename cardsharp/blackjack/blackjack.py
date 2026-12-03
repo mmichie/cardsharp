@@ -1362,6 +1362,7 @@ def main():
                 needs_cv=bool(args.cv),
                 shuffle_type=args.shuffle_type,
                 n_players=args.num_players,
+                allow_strategy_callbacks=False,
             )
         except RuntimeError as e:
             print(f"Error: {e}")

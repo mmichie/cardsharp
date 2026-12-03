@@ -44,6 +44,8 @@ def open_session(
     cards=None,
     shuffle_type: str = "perfect",
     shuffle_count=None,
+    *,
+    strategy_callbacks: bool = False,
 ):
     """Open an interactive fast-core session for cardsharp ``rules``.
 
@@ -52,13 +54,20 @@ def open_session(
     and forensics. Otherwise a real shoe is built from the rules
     (num_decks, penetration, burn_cards, CSM) and seeded; ``seed=None``
     draws a fresh system-random seed.
+
+    ``strategy_callbacks`` makes pre-peek surrender steps expose the
+    legacy strategy action list and offers insurance even to seats that
+    cannot afford it. The engine only charges affordable insurance.
     """
     if not CORE_AVAILABLE:
         raise RuntimeError(
             "cardsharp_core extension is not installed (uv sync --extra fast)"
         )
+    if strategy_callbacks and not getattr(cardsharp_core, "STRATEGY_CALLBACKS", False):
+        raise RuntimeError("installed cardsharp_core lacks strategy callback support")
     if seed is None:
         seed = random.SystemRandom().randint(0, 2**63 - 1)
+    options = {"strategy_callbacks": True} if strategy_callbacks else {}
     return cardsharp_core.Session(
         make_core_rules(rules),
         n_players=n_players,
@@ -67,4 +76,5 @@ def open_session(
         cards=bytes(cards) if cards is not None else None,
         shuffle_type=shuffle_type,
         shuffle_count=shuffle_count,
+        **options,
     )

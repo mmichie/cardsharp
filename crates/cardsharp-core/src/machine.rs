@@ -275,6 +275,7 @@ struct ReplayDecider<'a> {
     log: &'a [Reply],
     next: usize,
     ask: Option<Ask>,
+    strategy_callbacks: bool,
 }
 
 impl<'a> ReplayDecider<'a> {
@@ -284,6 +285,7 @@ impl<'a> ReplayDecider<'a> {
             log,
             next: 0,
             ask: None,
+            strategy_callbacks: false,
         }
     }
 
@@ -327,6 +329,10 @@ impl Decider for ReplayDecider<'_> {
         }
     }
 
+    fn ask_unaffordable_insurance(&self) -> bool {
+        self.strategy_callbacks
+    }
+
     fn decide(
         &mut self,
         seat: usize,
@@ -337,6 +343,9 @@ impl Decider for ReplayDecider<'_> {
         valid: &ValidActions,
     ) -> Action {
         let (kind, valid) = match phase {
+            DecisionPhase::EarlySurrender if self.strategy_callbacks => {
+                (AskKind::EarlySurrender, *valid)
+            }
             DecisionPhase::EarlySurrender => (
                 AskKind::EarlySurrender,
                 ValidActions {
@@ -482,6 +491,7 @@ pub struct RoundMachine<S: DealSource + Clone> {
     source: S,
     money: Vec<f64>,
     round: Option<LiveRound>,
+    strategy_callbacks: bool,
 }
 
 impl<S: DealSource + Clone> RoundMachine<S> {
@@ -496,7 +506,14 @@ impl<S: DealSource + Clone> RoundMachine<S> {
             source,
             money: bankrolls,
             round: None,
+            strategy_callbacks: false,
         }
+    }
+
+    /// Provide the legacy strategy action list and insurance callback timing.
+    pub fn with_strategy_callbacks(mut self) -> Self {
+        self.strategy_callbacks = true;
+        self
     }
 
     pub fn rules(&self) -> &Rules {
@@ -634,6 +651,7 @@ impl<S: DealSource + Clone> RoundMachine<S> {
             source,
             money,
             round,
+            strategy_callbacks,
         } = self;
         let live = round.as_mut().expect("replay with no live round");
 
@@ -642,6 +660,7 @@ impl<S: DealSource + Clone> RoundMachine<S> {
             dealt: 0,
         };
         let mut decider = ReplayDecider::new(&live.bets, &live.log);
+        decider.strategy_callbacks = *strategy_callbacks;
         let seats: Vec<PlayerRound> = live
             .bankrolls
             .iter()

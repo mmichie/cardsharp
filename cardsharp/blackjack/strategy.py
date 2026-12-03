@@ -6,10 +6,24 @@ from abc import ABC, abstractmethod
 from cardsharp.blackjack.action import Action
 from cardsharp.common.card import Card, Rank
 from cardsharp.blackjack.constants import get_blackjack_value
-from cardsharp.blackjack.decision_logger import decision_logger
 
 
 class Strategy(ABC):
+    """Decide wagers and actions in a blackjack simulation.
+
+    Set ``supports_session_callbacks = True`` on a custom strategy to use
+    the Rust round engine via ``fastsim.simulate``. Treat callback objects
+    as read-only snapshots. The game exposes ``rules`` and the dealer's
+    upcard through ``dealer.current_hand``. The player exposes ``name``,
+    ``money``, ``bets``, ``insurance``, ``hands``, ``current_hand_index``,
+    ``current_hand``, ``hand_done``, ``action_history`` and ``valid_actions``.
+    Card objects carry ranks and placeholder suits. Return a legal action
+    and a wager within the table limits and available bankroll. The same
+    strategy instance receives all callbacks in order across seats and rounds.
+    """
+
+    supports_session_callbacks = False
+
     @abstractmethod
     def decide_action(self, player, dealer_up_card, game=None) -> Action:
         pass

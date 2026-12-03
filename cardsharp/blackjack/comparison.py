@@ -194,7 +194,9 @@ def compare_rules(
 
         try:
             supported = all(
-                resolve_engine(rules, strategy_for[label], requested="auto").use_core
+                resolve_engine(
+                    rules, strategy_for[label], allow_strategy_callbacks=False
+                ).use_core
                 for label, rules in rules_dict.items()
             )
         except RuntimeError:

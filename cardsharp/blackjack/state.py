@@ -29,6 +29,7 @@ from datetime import datetime
 
 from cardsharp.common.card import Rank
 from cardsharp.blackjack.action import Action
+from cardsharp.blackjack.actor import InsufficientFundsError
 from cardsharp.common.io_interface import DummyIOInterface
 from cardsharp.blackjack.constants import get_blackjack_value
 from cardsharp.blackjack.decision_logger import decision_logger, DecisionContext
@@ -44,12 +45,6 @@ STATE_OFFER_INSURANCE = 3
 STATE_PLAYERS_TURN = 4
 STATE_DEALERS_TURN = 5
 STATE_END_ROUND = 6
-
-
-class InsufficientFundsError(Exception):
-    """Raised when a player does not have enough money to perform an action."""
-
-    pass
 
 
 class GameState(ABC):
