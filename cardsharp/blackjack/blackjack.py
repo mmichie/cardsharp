@@ -51,7 +51,7 @@ from cardsharp.common.io_interface import (
 )
 from cardsharp.blackjack.rules import Rules
 from cardsharp.blackjack.decision_logger import decision_logger
-from cardsharp.fastsim import resolve_engine, run_fast_batch, run_fast_cv
+from cardsharp.fastsim import resolve_engine, run_fast_batch, run_fast_cv, simulate
 from typing import Optional
 
 
@@ -144,26 +144,31 @@ class MultiStrategyBlackjackGraph:
         with self.lock:
             self.data[strategy]["games"].append(game_number)
             self.data[strategy]["earnings"].append(earnings)
+            self._draw(strategy, game_number)
 
-            self.lines[strategy].set_data(
-                self.data[strategy]["games"], self.data[strategy]["earnings"]
-            )
+    def plot_earnings(self, strategy, round_earnings):
+        earnings = list(accumulate(round_earnings))
+        with self.lock:
+            self.data[strategy] = {
+                "games": list(range(1, len(earnings) + 1)),
+                "earnings": earnings,
+            }
+            self._draw(strategy, len(earnings))
 
-            all_earnings = [
-                earn
-                for strat_data in self.data.values()
-                for earn in strat_data["earnings"]
-            ]
-            if all_earnings:
-                y_min = min(min(all_earnings) - 10, -1000)
-                y_max = max(max(all_earnings) + 10, 1000)
-                self.ax.set_ylim(y_min, y_max)
+    def _draw(self, strategy, game_number):
+        data = self.data[strategy]
+        self.lines[strategy].set_data(data["games"], data["earnings"])
+        series = [data["earnings"] for data in self.data.values() if data["earnings"]]
+        if series:
+            y_min = min(min(map(min, series)) - 10, -1000)
+            y_max = max(max(map(max, series)) + 10, 1000)
+            self.ax.set_ylim(y_min, y_max)
 
-            if game_number > self.ax.get_xlim()[1]:
-                self.ax.set_xlim(0, game_number + 10)
+        if game_number > self.ax.get_xlim()[1]:
+            self.ax.set_xlim(0, game_number + 10)
 
-            self.fig.canvas.draw()
-            self.fig.canvas.flush_events()
+        self.fig.canvas.draw()
+        self.fig.canvas.flush_events()
 
 
 class BlackjackGame:
@@ -823,6 +828,15 @@ def run_strategy_analysis(args, rules, initial_bankroll: int = 1000):
     os.environ["BLACKJACK_DISABLE_LOGGING"] = "1"
     decision_logger.set_level(logging.ERROR)
 
+    if args.engine == "gpu":
+        print("Error: --analysis includes Martingale, which requires a CPU engine.")
+        return
+
+    seed = args.seed
+    if seed is None:
+        seed = random.SystemRandom().randint(0, 2**63 - 1)
+    print(f"Seed: {seed}")
+
     # Solve once to provide an optimal-per-rules baseline alongside the
     # heuristic strategies. Solver cost is ~1s in fast mode, negligible
     # vs the simulation runtime.
@@ -841,56 +855,39 @@ def run_strategy_analysis(args, rules, initial_bankroll: int = 1000):
         "Solver": SolverStrategy(sol),
     }
 
-    # Per-strategy SimulationStats accumulators give us Welford-tracked
-    # variance and delta-method CIs for free.
-    stats_per_strategy = {name: SimulationStats() for name in strategies}
-    player_names = generate_player_names(args.num_players)
-
-    def make_shoe():
-        return Shoe(
-            num_decks=rules.num_decks,
-            penetration=rules.penetration,
-            use_csm=rules.is_using_csm(),
-            burn_cards=rules.burn_cards,
-            deck_factory=rules.variant.create_deck if rules.variant else None,
-            shuffle_type=args.shuffle_type,
-            shuffle_count=args.shuffle_count,
-        )
-
-    # Each strategy gets its own shoe so stateful strategies (counting)
-    # see the correct card history for their count.
-    shoes = {name: make_shoe() for name in strategies}
-
-    # Track running net earnings per strategy for the graph (cumulative
-    # money change). Computed independently from the SimulationStats
-    # bookkeeping so existing visualization stays untouched.
-    running_net = {name: 0.0 for name in strategies}
-
-    graph = (
-        MultiStrategyBlackjackGraph(args.num_games, strategies.keys())
-        if args.vis
-        else None
-    )
-
-    for game_number in range(args.num_games):
-        for strategy_name, strategy in strategies.items():
-            earnings, total_bets, init_bets, result, shoes[strategy_name] = play_game(
+    stats_per_strategy = {}
+    graph = None
+    for strategy_name, strategy in strategies.items():
+        try:
+            run = simulate(
                 rules,
-                DummyIOInterface(),
-                player_names,
                 strategy,
-                shoes[strategy_name],
-                initial_bankroll,
+                args.num_games,
+                seed=seed,
+                engine=args.engine,
+                n_players=args.num_players,
+                initial_bankroll=initial_bankroll,
+                needs_per_round=args.vis,
+                shuffle_type=args.shuffle_type,
+                shuffle_count=args.shuffle_count,
+                threads=1 if args.single_cpu else 0,
             )
-            stats_per_strategy[strategy_name].merge(SimulationStats.from_dict(result))
-            running_net[strategy_name] += earnings
+        except RuntimeError as e:
+            print(f"Error: {e}")
+            return
 
-            if graph:
-                graph.update(
-                    strategy_name,
-                    game_number + 1,
-                    running_net[strategy_name],
-                )
+        if not stats_per_strategy:
+            engine_name = (
+                "Rust fast core (cardsharp-core)"
+                if run.engine == "fast"
+                else "Python reference"
+            )
+            print(f"Engine: {engine_name}")
+            if args.vis:
+                graph = MultiStrategyBlackjackGraph(args.num_games, strategies.keys())
+        stats_per_strategy[strategy_name] = run.stats
+        if graph is not None:
+            graph.plot_earnings(strategy_name, run.round_earnings)
 
     ci_pct = int(round(args.confidence * 100))
     print("\nStrategy Analysis Results:")
@@ -923,8 +920,8 @@ def run_strategy_analysis(args, rules, initial_bankroll: int = 1000):
             edge_total = (-stats.net_sum / stats.total_bet_sum) * 100
             print(f"Edge (total action):   {edge_total:+.4f}%")
 
-    best_strategy = max(stats_per_strategy, key=lambda n: running_net[n])
-    worst_strategy = min(stats_per_strategy, key=lambda n: running_net[n])
+    best_strategy = max(stats_per_strategy, key=lambda n: stats_per_strategy[n].net_sum)
+    worst_strategy = min(stats_per_strategy, key=lambda n: stats_per_strategy[n].net_sum)
 
     print(f"\nBest Performing Strategy: {best_strategy}")
     print(f"Worst Performing Strategy: {worst_strategy}")
@@ -1047,7 +1044,7 @@ def main():
     parser.add_argument(
         "--analysis",
         action="store_true",
-        help="Analyze every strategy, compare results",
+        help="Compare the five built-in strategies using the same seed.",
         default=False,
     )
     parser.add_argument(

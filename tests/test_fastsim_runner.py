@@ -257,6 +257,108 @@ def test_aggressive_strategy_runs_on_rust_cpu():
     assert run.stats.report() != basic.stats.report()
 
 
+@needs_core
+def test_analysis_matches_standalone_rust_runs_with_and_without_graph(
+    monkeypatch, capsys
+):
+    import sys
+    from types import SimpleNamespace
+
+    from cardsharp.blackjack import blackjack, solver
+    from cardsharp.blackjack.strategy import SolverStrategy
+
+    solution = SimpleNamespace(house_edge=0.005, strategy={})
+    monkeypatch.setattr(solver, "solve", lambda *_args, **_kwargs: solution)
+    calls = []
+    plotted = {}
+
+    def capture_run(rules, strategy, rounds, **options):
+        run = simulate(rules, strategy, rounds, **options)
+        calls.append((rules, type(strategy), run))
+        return run
+
+    class Graph:
+        def __init__(self, max_games, strategies):
+            assert max_games == 200
+            assert list(strategies) == [
+                "Basic",
+                "Counting",
+                "Aggressive",
+                "Martingale",
+                "Solver",
+            ]
+
+        def plot_earnings(self, name, earnings):
+            plotted[name] = earnings
+
+    monkeypatch.setattr(blackjack, "simulate", capture_run)
+    monkeypatch.setattr(blackjack, "MultiStrategyBlackjackGraph", Graph)
+    monkeypatch.setattr(blackjack.plt, "ioff", lambda: None)
+    monkeypatch.setattr(blackjack.plt, "show", lambda: None)
+    args = [
+        "blackjack",
+        "--analysis",
+        "--num_games",
+        "200",
+        "--seed",
+        "51",
+        "--num_players",
+        "2",
+        "--bankroll",
+        "180",
+        "--shuffle_type",
+        "riffle",
+        "--shuffle_count",
+        "3",
+        "--single_cpu",
+    ]
+
+    def run_analysis(extra_args):
+        monkeypatch.setattr(sys, "argv", args + extra_args)
+        blackjack.main()
+        return capsys.readouterr().out
+
+    plain_output = run_analysis([])
+    assert "Engine: Rust fast core" in plain_output
+    assert run_analysis(["--vis"]) == plain_output
+    classes = [
+        BasicStrategy,
+        CountingStrategy,
+        AggressiveStrategy,
+        MartingaleStrategy,
+        SolverStrategy,
+    ]
+    assert [strategy_type for _, strategy_type, _ in calls] == classes * 2
+
+    for name, (rules, strategy_type, plain), (_, _, visual) in zip(
+        plotted, calls[:5], calls[5:], strict=True
+    ):
+        strategy = (
+            SolverStrategy(solution)
+            if strategy_type is SolverStrategy
+            else strategy_type()
+        )
+        standalone = simulate(
+            rules,
+            strategy,
+            200,
+            seed=51,
+            engine="fast",
+            n_players=2,
+            initial_bankroll=180,
+            shuffle_type="riffle",
+            shuffle_count=3,
+            threads=1,
+            needs_per_round=True,
+        )
+        assert plain.engine == visual.engine == "fast"
+        assert (
+            plain.stats.report() == visual.stats.report() == standalone.stats.report()
+        )
+        assert plain.round_earnings is None
+        assert plotted[name] == visual.round_earnings == standalone.round_earnings
+
+
 def test_simulate_python_fallback_produces_stats():
     run = simulate(
         make_rules(), BasicStrategy(), num_rounds=200, seed=7, engine="python"
