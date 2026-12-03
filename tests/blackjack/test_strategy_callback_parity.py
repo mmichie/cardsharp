@@ -472,6 +472,116 @@ def trace_rust_session(session, settlements):
     )
 
 
+class ScriptedRoundStrategy(Strategy):
+    supports_session_callbacks = True
+
+    def __init__(self, actions):
+        self.actions = iter(actions)
+        self.legal_actions = []
+
+    def decide_action(self, player, dealer_up_card, game=None):
+        self.legal_actions.append(tuple(player.valid_actions))
+        action = next(self.actions)
+        assert action in player.valid_actions
+        return action
+
+    def decide_insurance(self, player):
+        return True
+
+
+@pytest.mark.skipif(
+    not getattr(cardsharp_core, "STRATEGY_CALLBACKS", False),
+    reason="cardsharp-core callback support unavailable",
+)
+@pytest.mark.parametrize(
+    "codes,actions,bankroll,overrides,net,settlement,expected_legal",
+    [
+        # Player doubles hard 12 and busts. Dealer 15 leaves the next card alone.
+        pytest.param(
+            [10, 6, 2, 9, 13, 3],
+            [Action.DOUBLE],
+            100,
+            {},
+            -22,
+            (5, ((11, 22, 78),)),
+            [("hit", "stand", "double", "surrender")],
+            id="doubled-bust-dealer-does-not-draw",
+        ),
+        # The second seat stands on 19, so the dealer must hit from 15 to 18.
+        pytest.param(
+            [10, 10, 6, 2, 9, 9, 13, 3],
+            [Action.DOUBLE, Action.STAND],
+            100,
+            {},
+            -11,
+            (8, ((11, 22, 78), (11, 11, 111))),
+            [("hit", "stand", "double", "surrender")] * 2,
+            id="doubled-bust-dealer-draws-for-other-seat",
+        ),
+        # Remaining bankroll is 25 - 11 - 5.50 = 8.50, short of the $11 double.
+        pytest.param(
+            [5, 1, 6, 6, 10],
+            [Action.HIT, Action.HIT, Action.STAND],
+            25,
+            {
+                "dealer_peek": False,
+                "allow_early_surrender": True,
+                "dealer_hit_soft_17": False,
+            },
+            5.5,
+            (5, ((11, 16.5, 30.5),)),
+            [("hit", "stand", "surrender")] * 2 + [("hit", "stand")],
+            id="insurance-removes-double-from-early-and-regular-prompts",
+        ),
+        # A pair with a zero split limit cannot split, even at the early prompt.
+        pytest.param(
+            [9, 10, 9, 7],
+            [Action.STAND, Action.STAND],
+            100,
+            {"allow_early_surrender": True, "allow_surrender": False, "max_splits": 0},
+            11,
+            (4, ((11, 11, 111),)),
+            [("hit", "stand", "double")] * 2,
+            id="zero-split-limit-and-no-surrender",
+        ),
+    ],
+)
+def test_simulate_custom_strategy_branch_cases(
+    monkeypatch, codes, actions, bankroll, overrides, net, settlement, expected_legal
+):
+    rules = Rules(**{"dealer_peek": True, "min_bet": 11, **overrides})
+    shoe = legacy_shoe(rules, codes)
+    monkeypatch.setattr("cardsharp.common.shoe.Shoe", lambda **_: shoe)
+    legacy_settlements, rust_settlements = [], []
+    trace_python_rounds(monkeypatch, legacy_settlements)
+
+    def fixed_session(rules, **kwargs):
+        return trace_rust_session(
+            open_session(rules, cards=codes, **kwargs), rust_settlements
+        )
+
+    monkeypatch.setattr(callbacks, "open_session", fixed_session)
+    for engine in ("python", "fast"):
+        strategy = ScriptedRoundStrategy(actions)
+        result = simulate(
+            rules,
+            strategy,
+            1,
+            engine=engine,
+            seed=7,
+            n_players=len(settlement[1]),
+            initial_bankroll=bankroll,
+            needs_per_round=True,
+        )
+        assert result.engine == engine
+        assert result.round_earnings == [net]
+        assert [
+            tuple(action.value for action in legal) for legal in strategy.legal_actions
+        ] == expected_legal
+
+    assert legacy_settlements == rust_settlements == [settlement]
+
+
 @pytest.mark.skipif(
     not getattr(cardsharp_core, "STRATEGY_CALLBACKS", False),
     reason="cardsharp-core callback support unavailable",
