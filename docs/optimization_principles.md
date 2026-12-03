@@ -177,13 +177,16 @@ The simulator's accuracy is anchored end to end:
    reference engine retires (beads-i2s). Intentional semantic changes
    regenerate the corpus reviewably (cardsharp/tools/golden_corpus.py),
    never silently; see tests/golden/README.md. (d) Forensics: the
-   per-deal EV diagnostic runs on the core (deal_ev_diagnostic.py
-   --engine fast; simulate_batch per_deal=True buckets X = net/initial
-   by (c1, c2, upcard) in-core, deterministically merged). Because the
-   core plays the pure table, the expected baseline is the
-   achievability gap, not zero: measured 2026-06-11 at 100M 1-deck H17
-   fresh-shoe rounds (16.6s wall), TOTAL mean(X-Y) = -11.45 bp +/- 1.03
-   -- matching item (b)'s sim-solver band -- decomposed as pairs -41.3,
+   per-deal EV diagnostic defaults to composition-dependent first
+   decisions on Rust and reports the same raw and control-variate house
+   edges as the Wizard of Odds benchmark for matching rules and seeds.
+   The core buckets X = net/initial by (c1, c2, upcard) and merges the
+   buckets deterministically. With `--engine fast`, the diagnostic runs
+   the historical fixed-table strategy. The expected residual reflects
+   that strategy's play-EV gap. The 2026-06-11 run used 100M 1-deck H17
+   fresh-shoe rounds (16.6s wall) and measured a TOTAL mean(X-Y) of
+   -11.45 bp +/- 1.03, matching item (b)'s sim-solver band. It decomposed
+   as pairs -41.3,
    hard -7.7, soft -4.9, naturals +0.5 (payout handling exact; the gap
    is pure play EV, concentrated where post-hit/post-split CD
    re-optimization matters, e.g. 7+8 vs ten at -230 bp). At 6 decks, 2M

@@ -1,39 +1,29 @@
 #!/usr/bin/env python
 """Per-deal EV diagnostic: localize simulator-vs-solver gaps by deal state.
 
-For each simulated round, X = net/initial_bet and Y = the solver's exact
-E[X | deal] for the round's (card1, card2, upcard) deal (with the
-dealer-blackjack branch folded in, via build_deal_ev_table). Any deal
-category whose mean(X - Y) moves from its expected baseline localizes a
-simulator/solver mismatch: pairs implicate the split model, A/10-up
-columns implicate peek conditioning, naturals implicate payout handling,
-and so on.
+For each round, X is profit per opening bet and Y is the solver's predicted
+profit for the opening deal (card1, card2, upcard), including the dealer
+blackjack branch. A change in mean(X - Y) can localize a discrepancy to
+splits, peek conditioning, natural payouts, or other rules.
 
 Runs fresh-shoe rounds (penetration=0.01: the shoe reshuffles before
 every round), matching the solver's per-round composition model.
 
-Two engine legs with different expected baselines:
+The default uses Rust when available, with composition-dependent first
+decisions and a fixed strategy table for later decisions. The Rust run
+also reports the raw and control-variate house edges. The deal tables show
+mean(X - Y). The control-variate estimate uses a fitted coefficient for Y.
 
-- --engine python (default): the reference engine plays the
-  composition-dependent solver strategy (SolverStrategy
-  use_ev_table=True) -- exactly the strategy whose per-deal EVs Y
-  models for first decisions. E[X - Y | deal] is then ~0 except for
-  the post-first-decision continuation effect (accuracy chain item 4),
-  so significant per-deal residuals point at real mismatches.
-- --engine fast: this diagnostic uses the PURE solver table at every
-  decision to preserve its benchmark baseline, with
-  per-deal bucketing done in the core (simulate_batch per_deal=True).
-  Y stays the solver's CD optimum, so the TOTAL row reproduces the
-  documented achievability gap (accuracy chain item 7b) and the table
-  shows WHERE table play gives up EV against the CD optimum --
-  concentrated where post-hit re-optimization matters. Future drift
-  shows up as a CHANGE from that recorded baseline, decomposed by deal.
+Use --engine python to replay the composition-dependent strategy on the
+reference engine, or --engine fast for the historical fixed-table Rust
+baseline. Both strategies can show residuals against the solver because
+the solver can re-optimize its continuation after each draw.
 
 Examples:
-    # 1-deck H17 (combinatorial solver), 4M rounds, reference engine
+    # 1-deck H17 (combinatorial solver), 4M rounds
     python -m cardsharp.tools.deal_ev_diagnostic --num_decks 1 --num_rounds 4000000
 
-    # Same config on the fast core: ~1000x faster per round
+    # Fixed-table baseline on Rust
     python -m cardsharp.tools.deal_ev_diagnostic --num_decks 1 \\
         --num_rounds 100000000 --engine fast
 
@@ -62,10 +52,12 @@ from cardsharp.blackjack.state import (
 )
 from cardsharp.blackjack.strategy import SolverStrategy
 from cardsharp.common.io_interface import DummyIOInterface
+from cardsharp.fastsim import CORE_AVAILABLE, attach_cv_from_cells, run_fast_per_deal
 
 
 def simulate(rules, num_rounds, seed):
     """Run num_rounds fresh-shoe rounds; return {deal_key: [n, sum_d, sum_d2]}."""
+    print("Engine: Python reference (composition-dependent first decisions)")
     print("solving...", flush=True)
     sol = solve(rules, mode="auto")
     print(f"solver HE = {sol.house_edge * 100:.4f}%", flush=True)
@@ -104,28 +96,33 @@ def simulate(rules, num_rounds, seed):
     return per_key
 
 
-def simulate_fast(rules, num_rounds, seed, threads=0):
-    """Fast-core leg: pure solver-table play, per-deal bucketing in the core.
+def simulate_fast(rules, num_rounds, seed, threads=0, *, use_ev_table=False):
+    """Run Rust per-deal bucketing with the selected solver strategy.
 
     The core returns raw X moments per (c1, c2, upcard) cell; Y is
     constant within a cell, so the d = X - Y moments are derived here
     exactly: sum_d = sum_x - n*y, sum_d2 = sum_x2 - 2y*sum_x + n*y^2.
     """
+    strategy_desc = (
+        "composition-dependent first decisions" if use_ev_table else "fixed table"
+    )
+    print(f"Engine: Rust core ({strategy_desc})")
     print("solving...", flush=True)
     sol = solve(rules, mode="auto")
-    table_he = strategy_house_edge(sol, rules)
-    print(
-        f"solver HE = {sol.house_edge * 100:.4f}%  "
-        f"table HE = {table_he * 100:.4f}%  "
-        f"(expected TOTAL baseline: the achievability gap between table "
-        f"play and the CD optimum)",
-        flush=True,
-    )
+    if use_ev_table:
+        print(f"solver HE = {sol.house_edge * 100:.4f}%", flush=True)
+    else:
+        table_he = strategy_house_edge(sol, rules)
+        print(
+            f"solver HE = {sol.house_edge * 100:.4f}%  "
+            f"table HE = {table_he * 100:.4f}%  "
+            f"(expected TOTAL baseline: the achievability gap between table "
+            f"play and the CD optimum)",
+            flush=True,
+        )
     deal_ev = build_deal_ev_table(sol.ev_table, rules)
 
-    from cardsharp.fastsim import run_fast_per_deal
-
-    strategy = SolverStrategy(sol)  # table-only: encodable for the core
+    strategy = SolverStrategy(sol, use_ev_table=use_ev_table)
     stats, cells = run_fast_per_deal(rules, strategy, num_rounds, seed, threads=threads)
     he = stats.house_edge_with_ci()
     if he is not None:
@@ -134,6 +131,15 @@ def simulate_fast(rules, num_rounds, seed, threads=0):
             f"({stats.n_rounds:,} rounds)",
             flush=True,
         )
+    if use_ev_table:
+        attach_cv_from_cells(stats, cells, deal_ev, -sol.house_edge)
+        cv = stats.control_variate_he_with_ci()
+        if cv is not None:
+            print(
+                f"simulated HE (CV) = {cv['he'] * 100:.4f}% "
+                f"+/- {cv['half'] * 100:.4f}%",
+                flush=True,
+            )
 
     per_key = defaultdict(lambda: [0, 0.0, 0.0])
     for idx, (n, sx, sx2) in enumerate(cells):
@@ -207,18 +213,17 @@ def main():
     )
     parser.add_argument(
         "--engine",
-        choices=["python", "fast"],
-        default="python",
-        help="python: reference engine with the CD solver strategy "
-        "(residuals ~0 by construction). fast: Rust core with the pure "
-        "solver table (TOTAL reproduces the achievability gap; see module "
-        "docstring), orders of magnitude more rounds per second.",
+        choices=["auto", "python", "fast"],
+        default="auto",
+        help="auto (default) uses composition-dependent first decisions on Rust "
+        "when installed, with a Python fallback. python selects the reference "
+        "engine. fast runs the fixed-table Rust baseline.",
     )
     parser.add_argument(
         "--threads",
         type=int,
         default=0,
-        help="fast engine only: 0 = all cores (bit-identical results "
+        help="Rust worker threads: 0 = all cores (bit-identical results "
         "regardless of thread count)",
     )
     args = parser.parse_args()
@@ -239,8 +244,11 @@ def main():
         max_bet=1000,
     )
 
-    if args.engine == "fast":
-        per_key = simulate_fast(rules, args.num_rounds, args.seed, args.threads)
+    use_rust_cd = args.engine == "auto" and CORE_AVAILABLE
+    if args.engine == "fast" or use_rust_cd:
+        per_key = simulate_fast(
+            rules, args.num_rounds, args.seed, args.threads, use_ev_table=use_rust_cd
+        )
     else:
         per_key = simulate(rules, args.num_rounds, args.seed)
 

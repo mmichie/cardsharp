@@ -479,14 +479,22 @@ def test_solver_strategy_with_and_without_ev_table_runs_on_cpu():
 
 
 @needs_core
-def test_woo_benchmark_defaults_to_composition_strategy_with_cv(monkeypatch, capsys):
-    from cardsharp.tools import woo_benchmark
+def test_woo_benchmark_and_diagnostic_agree_on_composition_play(
+    monkeypatch, capsys, mocker
+):
+    import sys
+
+    from cardsharp.blackjack.blackjack import build_deal_ev_table
+    from cardsharp.blackjack.stats import SimulationStats
+    from cardsharp.fastsim import attach_cv_from_cells, make_core_rules
+    from cardsharp.tools import deal_ev_diagnostic, woo_benchmark
 
     label = "6dH17"
     config = woo_benchmark.WOO_OPTIMAL[label]
     rules = woo_benchmark.woo_rules(*config[:2])
     solution = woo_benchmark.solve(rules, mode="auto")
     monkeypatch.setattr(woo_benchmark, "solve", lambda rules, mode: solution)
+    monkeypatch.setattr(deal_ev_diagnostic, "solve", lambda rules, mode: solution)
 
     options = dict(num_games=20_000, master_seed=42, threads=1)
     default = woo_benchmark.run_config(label, *config, **options)
@@ -496,6 +504,54 @@ def test_woo_benchmark_defaults_to_composition_strategy_with_cv(monkeypatch, cap
     table = woo_benchmark.run_config(label, *config, engine="fast", **options)
     assert table["cv"] is None
     assert table["raw"] != default["raw"]
+    capsys.readouterr()
+
+    monkeypatch.setattr(deal_ev_diagnostic.logging, "disable", lambda level: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "deal_ev_diagnostic",
+            "--num_decks",
+            "6",
+            "--no_das",
+            "--num_rounds",
+            str(options["num_games"]),
+            "--seed",
+            str(options["master_seed"]),
+            "--threads",
+            "2",
+        ],
+    )
+    diagnostic = mocker.spy(deal_ev_diagnostic, "simulate_fast")
+    deal_ev_diagnostic.main()
+    output = capsys.readouterr().out
+    assert "Engine: Rust core (composition-dependent first decisions)" in output
+    assert "simulated HE (CV)" in output
+    assert output.count("TOTAL") == 2
+    diagnostic.assert_called_once_with(mocker.ANY, 20_000, 42, 2, use_ev_table=True)
+    assert (
+        make_core_rules(diagnostic.call_args.args[0]).digest()
+        == make_core_rules(rules).digest()
+    )
+
+    # Undo the diagnostic's per-deal subtraction to recover the raw and CV
+    # estimates from the same cells used to print the grouped residuals.
+    deal_ev = build_deal_ev_table(solution.ev_table, rules)
+    cells = [(0, 0.0, 0.0)] * 1_000
+    for (lo, hi, up), (n, sum_d, sum_d2) in diagnostic.spy_return.items():
+        y = deal_ev[lo, hi, up]
+        idx = (lo - 1) * 100 + (hi - 1) * 10 + up - 1
+        cells[idx] = n, sum_d + n * y, sum_d2 + 2 * y * sum_d + n * y * y
+
+    stats = attach_cv_from_cells(
+        SimulationStats(), cells, deal_ev, -solution.house_edge
+    )
+    reconstructed = stats.control_variate_he_with_ci()
+    assert reconstructed["n"] == options["num_games"]
+    assert reconstructed["baseline_he"] == pytest.approx(default["raw"][0], abs=1e-12)
+    assert reconstructed["baseline_half"] == pytest.approx(default["raw"][3], abs=1e-12)
+    assert reconstructed == pytest.approx(default["cv"], abs=1e-10)
 
 
 @needs_core
