@@ -479,6 +479,26 @@ def test_solver_strategy_with_and_without_ev_table_runs_on_cpu():
 
 
 @needs_core
+def test_woo_benchmark_defaults_to_composition_strategy_with_cv(monkeypatch, capsys):
+    from cardsharp.tools import woo_benchmark
+
+    label = "6dH17"
+    config = woo_benchmark.WOO_OPTIMAL[label]
+    rules = woo_benchmark.woo_rules(*config[:2])
+    solution = woo_benchmark.solve(rules, mode="auto")
+    monkeypatch.setattr(woo_benchmark, "solve", lambda rules, mode: solution)
+
+    options = dict(num_games=20_000, master_seed=42, threads=1)
+    default = woo_benchmark.run_config(label, *config, **options)
+    assert "Engine: Rust core (CD strategy with CV)" in capsys.readouterr().out
+    assert default["cv"]["half"] < default["raw"][3]
+
+    table = woo_benchmark.run_config(label, *config, engine="fast", **options)
+    assert table["cv"] is None
+    assert table["raw"] != default["raw"]
+
+
+@needs_core
 def test_run_fast_per_deal_returns_stats_and_cells():
     """Facade for the per-deal EV diagnostic: stats lift into
     SimulationStats (per_deal key consumed, not leaked) and the cells

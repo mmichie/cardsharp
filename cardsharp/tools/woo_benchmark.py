@@ -2,20 +2,19 @@
 """Benchmark the simulator against the Wizard of Odds calculator.
 
 For each rule set pinned against the WoO blackjack calculator
-(tests/blackjack/solver/test_engine.py::TestWoOReference), runs a large
-multiprocess simulation under matched assumptions -- fresh shoe every
-round (penetration=0.01), composition-dependent first decisions
-(SolverStrategy use_ev_table=True), solver-EV control variate -- and
-reports the simulated house edge against both the WoO Optimal value and
-this package's solver.
+(tests/blackjack/solver/test_engine.py::TestWoOReference), runs a simulation
+with a fresh shoe every round, composition-dependent first decisions and a
+solver-EV control variate. It reports the simulated house edge against both
+the WoO Optimal value and this package's solver. The default uses the Rust
+core when installed. Use --engine python for the reference engine.
 
 Interpretation guide (see beads-8o8/beads-caz and the RESOLVED note in
 TestWoOReference): our solver and WoO Optimal agree within ~1 bp at
 every config -- both compute the full composition-dependent optimum,
 including re-optimized stand-vs-hit at every post-hit card. The
-simulator plays table-achievable strategy, so it lands slightly above
-both: ~+6 bp at 1-2 decks, ~+1.5 bp at 6 decks (the achievability gap
-dilutes with deck count).
+simulator uses a strategy table after the first decision. The June 2026
+Python benchmark measured a gap of about +6 bp versus the solver at 1-2
+decks and about +1.5 bp in a 6-deck precision run.
 
 With --engine fast this benchmark uses the PURE TABLE strategy
 (SolverStrategy without the ev_table) for comparison with prior runs.
@@ -47,7 +46,7 @@ from cardsharp.blackjack.solver import solve, strategy_house_edge
 from cardsharp.blackjack.stats import SimulationStats
 from cardsharp.blackjack.strategy import SolverStrategy
 from cardsharp.common.io_interface import DummyIOInterface
-from cardsharp.fastsim import run_fast_batch
+from cardsharp.fastsim import CORE_AVAILABLE, run_fast_batch, run_fast_cv
 
 # WoO calculator "Optimal results" (perfect composition-dependent
 # strategy + reshuffle every hand), pulled via Playwright on 2026-05-12.
@@ -82,7 +81,7 @@ def woo_rules(num_decks, h17):
 
 
 def run_config(
-    label, num_decks, h17, woo_he, num_games, master_seed, engine="python", threads=0
+    label, num_decks, h17, woo_he, num_games, master_seed, engine="auto", threads=0
 ):
     rules = woo_rules(num_decks, h17)
 
@@ -104,14 +103,61 @@ def run_config(
 
     strategy = SolverStrategy(sol, use_ev_table=True)
     deal_ev_table = build_deal_ev_table(sol.ev_table, rules)
+    mu_y = -sol.house_edge
 
+    t0 = time.time()
+    if engine == "auto" and CORE_AVAILABLE:
+        print(f"[{label}] Engine: Rust core (CD strategy with CV)", flush=True)
+        agg = run_fast_cv(
+            rules,
+            strategy,
+            num_games,
+            master_seed,
+            deal_ev_table,
+            mu_y,
+            threads=threads,
+        )
+    else:
+        print(f"[{label}] Engine: Python reference (CD strategy with CV)", flush=True)
+        agg = _run_reference_cv(
+            rules, strategy, num_games, master_seed, deal_ev_table, mu_y
+        )
+    elapsed = time.time() - t0
+    print(
+        f"[{label}] {num_games:,} games in {elapsed:.0f}s "
+        f"({num_games / elapsed:,.0f} games/s)",
+        flush=True,
+    )
+
+    he_raw = agg.house_edge_with_ci(0.95)
+    if he_raw is None:
+        raise RuntimeError(f"[{label}] no rounds recorded")
+    cv = agg.control_variate_he_with_ci(0.95)
+    he, _, _, half = he_raw
+    print(
+        f"[{label}] sim HE = {he * 100:+.4f}% +/- {half * 100:.4f}% (raw)", flush=True
+    )
+    if cv:
+        print(
+            f"[{label}] sim HE = {cv['he'] * 100:+.4f}% +/- {cv['half'] * 100:.4f}% (CV)",
+            flush=True,
+        )
+    return {
+        "label": label,
+        "woo": woo_he,
+        "solver": sol.house_edge,
+        "raw": he_raw,
+        "cv": cv,
+    }
+
+
+def _run_reference_cv(rules, strategy, num_games, master_seed, deal_ev_table, mu_y):
     random.seed(master_seed)
     cpu_count = multiprocessing.cpu_count()
     games_per_cpu, remainder = divmod(num_games, cpu_count)
     batches = [games_per_cpu + (1 if i < remainder else 0) for i in range(cpu_count)]
     worker_seeds = [random.randint(0, 2**63 - 1) for _ in range(cpu_count)]
 
-    t0 = time.time()
     with multiprocessing.Pool() as pool:
         batch_args = [
             (
@@ -131,37 +177,10 @@ def run_config(
         results = pool.starmap(play_game_batch, batch_args)
 
     agg = SimulationStats()
-    agg.cv_mu_y = -sol.house_edge
+    agg.cv_mu_y = mu_y
     for batch_dict, _, _ in results:
         agg.merge(SimulationStats.from_dict(batch_dict))
-    elapsed = time.time() - t0
-    print(
-        f"[{label}] {num_games:,} games in {elapsed:.0f}s "
-        f"({num_games / elapsed:,.0f} games/s)",
-        flush=True,
-    )
-
-    he_raw = agg.house_edge_with_ci(0.95)
-    if he_raw is None:
-        raise RuntimeError(f"[{label}] no rounds recorded")
-    cv = agg.control_variate_he_with_ci(0.95)
-    row = {
-        "label": label,
-        "woo": woo_he,
-        "solver": sol.house_edge,
-        "raw": he_raw,  # (he, lo, hi, half)
-        "cv": cv,  # dict or None
-    }
-    he, _, _, half = he_raw
-    print(
-        f"[{label}] sim HE = {he * 100:+.4f}% +/- {half * 100:.4f}% (raw)", flush=True
-    )
-    if cv:
-        print(
-            f"[{label}] sim HE = {cv['he'] * 100:+.4f}% +/- {cv['half'] * 100:.4f}% (CV)",
-            flush=True,
-        )
-    return row
+    return agg
 
 
 def run_config_fast(
@@ -206,7 +225,7 @@ def run_config_fast(
     }
 
 
-def print_report(rows, num_games, engine="python"):
+def print_report(rows, num_games, engine="auto"):
     bp = 1e4
     fast = engine == "fast"
     strat_desc = "table strategy (Rust core)" if fast else "CD strategy"
@@ -260,12 +279,10 @@ def print_report(rows, num_games, engine="python"):
         )
     else:
         print(
-            "Expected: solver-WoO within ~1 bp at every config (both are full-CD "
-            "optima). sim-solver is\npositive and shrinks with deck count -- the "
-            "achievability gap between table play and\ncomposition-dependent "
-            "continuations: ~+6 bp at 1-2 decks, ~+1.5 bp at 6 decks "
-            "(2026-06-09\nbaselines: 40M games/config + 160M-game 6d precision "
-            "run)."
+            "Historical Python runs (2026-06-09) measured a sim-solver gap of about "
+            "+6 bp at 1-2 decks\nand +1.5 bp in a 6-deck H17 precision run. The "
+            "simulator uses a strategy table\nafter the first decision while the "
+            "solver re-optimizes play as cards are drawn."
         )
 
 
@@ -289,17 +306,17 @@ def main():
     parser.add_argument("--seed", type=int, default=20260609)
     parser.add_argument(
         "--engine",
-        choices=["python", "fast"],
-        default="python",
-        help="python: multiprocess reference engine with CD strategy and CV. "
-        "fast: Rust core with the pure table strategy, pinned against "
-        "strategy_house_edge.",
+        choices=["auto", "python", "fast"],
+        default="auto",
+        help="auto (default) uses CD strategy and CV on Rust when installed, "
+        "with a Python fallback. python selects the reference engine with CD and CV. "
+        "fast runs the fixed-table Rust benchmark against strategy_house_edge.",
     )
     parser.add_argument(
         "--threads",
         type=int,
         default=0,
-        help="fast engine only: worker threads (0 = all cores). Results are "
+        help="Rust worker threads (0 = all cores). Results are "
         "bit-identical for a given seed regardless of thread count.",
     )
     args = parser.parse_args()
